@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pwaRoot = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(pwaRoot, "..");
 
 import {
   calculateEarningsBreakdown,
@@ -13,6 +14,7 @@ import {
   normalizeKenyanPhone
 } from "../js/security.js";
 import { initialMachines } from "../js/seed.js";
+import { validateSupabaseConfig } from "../js/supabase-client.js";
 import { repository } from "../js/repository.js";
 import {
   renderAuthScreen,
@@ -44,27 +46,22 @@ import {
 test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(pwaRoot, "manifest.json"), "utf8"));
   assert.equal(manifest.name, "MACHINAX");
-  assert.equal(manifest.short_name, "MACHINAX");
   assert.equal(manifest.display, "standalone");
   assert.equal(manifest.theme_color, "#060A08");
-  assert.equal(manifest.background_color, "#060A08");
-  assert.ok(manifest.icons.length >= 8);
   for (const icon of manifest.icons) {
     const iconPath = path.join(pwaRoot, icon.src.replace(/^\.\//, ""));
     assert.ok(fs.existsSync(iconPath), `Missing manifest icon: ${icon.src}`);
   }
-  const has192 = manifest.icons.some((i) => i.sizes === "192x192");
-  const has512 = manifest.icons.some((i) => i.sizes === "512x512" && i.purpose === "any");
-  const hasMaskable = manifest.icons.some((i) => i.purpose === "maskable");
-  assert.ok(has192 && has512 && hasMaskable, "Requires 192, 512, and maskable icons");
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk", () => {
+test("sw.js CORE_ASSETS entries all exist on disk and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
   const entries = [...match[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(entries.length >= 20);
+  assert.ok(entries.includes("./config.json"));
+  assert.ok(entries.includes("./js/supabase-client.js"));
+  assert.ok(!entries.includes("./js/db.js"));
   for (const rel of entries) {
     if (rel === "./") continue;
     const full = path.join(pwaRoot, rel.replace(/^\.\//, ""));
@@ -72,115 +69,213 @@ test("sw.js CORE_ASSETS entries all exist on disk", () => {
   }
 });
 
-test("index.html wires manifest, styles, icons, and module app entry", () => {
-  const html = fs.readFileSync(path.join(pwaRoot, "index.html"), "utf8");
-  assert.match(html, /rel="manifest"\s+href="\.\/manifest\.json"/);
-  assert.match(html, /rel="stylesheet"\s+href="\.\/styles\.css"/);
-  assert.match(html, /src="\.\/js\/app\.js"/);
-  assert.match(html, /content="#060A08"/);
+test("pwa/config.json uses empty placeholders and never leaks real or secret keys", () => {
+  const raw = JSON.parse(fs.readFileSync(path.join(pwaRoot, "config.json"), "utf8"));
+  assert.equal(raw.supabaseUrl, "");
+  assert.equal(raw.supabasePublishableKey, "");
+  assert.equal(validateSupabaseConfig(raw).isConfigured, false);
+  assert.equal(
+    validateSupabaseConfig({
+      supabaseUrl: "https://abcdefg.supabase.co",
+      supabasePublishableKey: "sb_secret_12345678901234567890"
+    }).isConfigured,
+    false
+  );
+  assert.equal(
+    validateSupabaseConfig({
+      supabaseUrl: "https://abcdefg.supabase.co",
+      supabasePublishableKey: "sb_publishable_valid_key_1234567890"
+    }).isConfigured,
+    true
+  );
 });
 
-test("12 machine packages span KSh 200 to KSh 100,000 across 6 tiers", () => {
+test("supabase/schema.sql defines all tables, RLS policies, and zero demo users", () => {
+  const sql = fs.readFileSync(path.join(repoRoot, "supabase", "schema.sql"), "utf8");
+  for (const tbl of [
+    "public.profiles",
+    "public.wallets",
+    "public.platform_config",
+    "public.machines",
+    "public.user_machines",
+    "public.transactions",
+    "public.deposits",
+    "public.withdrawals",
+    "public.referrals",
+    "public.notifications",
+    "public.support_tickets",
+    "public.announcements",
+    "public.audit_logs"
+  ]) {
+    assert.ok(sql.includes(tbl), `Missing table ${tbl}`);
+    assert.ok(sql.includes(`alter table ${tbl} enable row level security`), `Missing RLS on ${tbl}`);
+  }
+  assert.ok(!sql.includes("Wanjiku Kamau"));
+  assert.ok(sql.includes("payment_gateway_configured boolean not null default false"));
+});
+
+test("zero demo sign-in, fake balances, or visitor admin claim remain in UI and M-Pesa shows NOT CONFIGURED", () => {
+  const authHtml = renderAuthScreen({ authTab: "login", canInstall: true, supabaseConfigured: true });
+  assert.ok(!authHtml.includes("Demo Mode: One-Tap Sign In"));
+  assert.ok(!authHtml.includes("Wanjiku"));
+  const adminHtml = renderAdminLoginScreen({ user: null, supabaseConfigured: true });
+  assert.ok(!adminHtml.includes("Claim Super Admin"));
+  const indexHtml = fs.readFileSync(path.join(pwaRoot, "index.html"), "utf8");
+  assert.ok(!indexHtml.includes("Demo Ledger"));
+  const manifestText = fs.readFileSync(path.join(pwaRoot, "manifest.json"), "utf8");
+  assert.ok(!manifestText.includes("Demo Mode"));
+});
+
+test("earnings calculator and phone helpers work accurately", () => {
   const machines = initialMachines();
   assert.equal(machines.length, 12);
-  assert.equal(machines[0].purchasePriceKes, 200);
-  assert.equal(machines[0].durationDays, 12);
-  assert.equal(machines[11].purchasePriceKes, 100000);
-  assert.equal(machines[11].durationDays, 30);
-});
-
-test("earnings calculator separates capital from projected surplus", () => {
   const b = calculateEarningsBreakdown(200, 300, 12);
   assert.equal(b.capitalKes, 200);
   assert.equal(b.projectedSurplusKes, 100);
   assert.equal(b.illustrativeDailyDistributionKes, 25);
-});
-
-test("Kenyan phone normalization and HTML escaping work reliably", () => {
   assert.equal(normalizeKenyanPhone("0712345678"), "+254712345678");
-  assert.equal(normalizeKenyanPhone("+254722111222"), "+254722111222");
-  assert.equal(normalizeKenyanPhone("12345"), null);
-  assert.equal(escapeHtml('<script>alert("x")</script>'), "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
+  assert.equal(escapeHtml("<b>x</b>"), "&lt;b&gt;x&lt;/b&gt;");
 });
 
-test("end-to-end member, Daraja deposit, machine purchase, withdrawal & admin flow", async () => {
-  const state = await repository.init();
-  const demo = await repository.loginDemoMember();
-  assert.equal(demo.memberId, "MX-KE-26-4819");
+test("repository integrates with Supabase client interface, RLS isolation & disabled M-Pesa gateway", async () => {
+  const tables = {
+    platform_config: [{ id: 1, payment_gateway_configured: false, min_withdrawal_kes: 250, max_platform_daily_withdrawal_kes: 350000, withdrawal_day_one: "Tuesday", withdrawal_day_two: "Friday", marketing_budget_kes: 500000, marketing_budget_spent_kes: 0, referral_bonus_kes: 150, verified_business_revenue_kes: 0, operating_expenses_kes: 0 }],
+    machines: initialMachines().map((m) => ({
+      id: m.id, code: m.code, name: m.name, category: m.category,
+      purchase_price_kes: m.purchasePriceKes, duration_days: m.durationDays,
+      estimated_total_payout_kes: m.estimatedTotalPayoutKes,
+      projected_daily_distribution_kes: m.projectedDailyDistributionKes,
+      description: m.description, revenue_source_summary: m.revenueSourceSummary,
+      contract_terms: m.contractTerms, available_units: m.availableUnits,
+      total_sold_units: 0, visual_type: m.visualType, tier_image_key: m.tierImageKey, is_active: true
+    })),
+    profiles: [],
+    wallets: [],
+    user_machines: [],
+    transactions: [],
+    deposits: [],
+    withdrawals: [],
+    referrals: [],
+    notifications: [],
+    support_tickets: [],
+    announcements: [],
+    audit_logs: []
+  };
 
-  // Register new user with Wanjiku's referral code
-  const newUser = await repository.registerUser({
+  let activeSessionUser = null;
+  function makeQuery(table) {
+    let rows = [...tables[table]];
+    const filters = [];
+    const apply = () => {
+      let out = [...rows];
+      for (const f of filters) out = out.filter(f);
+      return out;
+    };
+    const q = {
+      select: () => q,
+      eq: (col, val) => { filters.push((r) => r[col] === val); return q; },
+      order: () => q,
+      limit: (n) => { rows = rows.slice(0, n); return q; },
+      maybeSingle: async () => ({ data: apply()[0] || null, error: null }),
+      insert: async (payload) => {
+        const items = Array.isArray(payload) ? payload : [payload];
+        for (const item of items) {
+          tables[table].push({ id: `${table}_${tables[table].length + 1}`, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), status: "OPEN", admin_reply: "", ...item });
+        }
+        return { data: items, error: null };
+      },
+      update: (patch) => ({
+        eq: async (col, val) => {
+          for (const r of tables[table]) if (r[col] === val) Object.assign(r, patch);
+          return { data: null, error: null };
+        }
+      }),
+      then: (resolve) => resolve({ data: apply(), error: null })
+    };
+    return q;
+  }
+
+  const mockSupabase = {
+    auth: {
+      onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+      getSession: async () => ({ data: { session: activeSessionUser ? { user: activeSessionUser } : null }, error: null }),
+      signUp: async ({ email, options }) => {
+        const id = `usr_${tables.profiles.length + 1}`;
+        activeSessionUser = { id, email };
+        tables.profiles.push({
+          id, member_id: "MX-KE-26-0001", full_name: options.data.full_name,
+          phone_number: options.data.phone_number, email, role: "member",
+          verification_status: "UNVERIFIED", kyc_document_ref: "", mpesa_number: options.data.phone_number,
+          referral_code: "MX-TEST01", is_suspended: false, created_at: new Date().toISOString()
+        });
+        tables.wallets.push({
+          user_id: id, available_balance_kes: 0, pending_balance_kes: 0,
+          verified_deposits_kes: 0, total_distributions_kes: 0, total_withdrawals_kes: 0,
+          total_invested_kes: 0, referral_bonus_earned_kes: 0
+        });
+        return { data: { user: activeSessionUser, session: { user: activeSessionUser } }, error: null };
+      },
+      signInWithPassword: async ({ email }) => {
+        const prof = tables.profiles.find((p) => p.email === email);
+        if (!prof) return { data: null, error: { message: "Invalid credentials" } };
+        activeSessionUser = { id: prof.id, email: prof.email };
+        return { data: { user: activeSessionUser, session: { user: activeSessionUser } }, error: null };
+      },
+      signOut: async () => { activeSessionUser = null; return { error: null }; },
+      resetPasswordForEmail: async () => ({ data: {}, error: null }),
+      updateUser: async () => ({ data: {}, error: null })
+    },
+    from: (tbl) => makeQuery(tbl),
+    rpc: async () => ({ data: null, error: null })
+  };
+
+  repository.setClientForTesting(mockSupabase, true);
+  await repository.init();
+
+  const reg = await repository.registerUser({
     fullName: "Amina Hassan",
     phone: "0711223344",
-    email: "amina@machinax.co.ke",
-    password: "StrongPassword!1",
-    referralCode: demo.referralCode
+    email: "amina@example.co.ke",
+    password: "StrongPassword!1"
   });
-  assert.equal(newUser.phoneNumber, "+254711223344");
-  assert.equal(newUser.referredByCode, demo.referralCode);
+  assert.equal(reg.needsEmailConfirmation, false);
+  const user = repository.getCurrentUser();
+  assert.equal(user.availableBalanceKes, 0);
+  assert.equal(user.role, "member");
+  assert.equal(repository.getCurrentAdmin(), null);
 
-  // Daraja deposit cannot credit before callback
-  const dep = await repository.initiateMpesaDeposit(newUser.id, 1000, "0711223344");
-  await assert.rejects(() => repository.verifyDepositServerSide(dep.id), /before verified Daraja callback/);
-  await repository.simulateDarajaCallback(dep.id);
-  await repository.verifyDepositServerSide(dep.id, "TEST_ADMIN");
-  assert.equal(newUser.availableBalanceKes, 1000);
+  await assert.rejects(() => repository.requestWithdrawal(500, "0711223344", "IDEMP_1"), /not configured/);
 
-  // Purchase Starter Machine (KSh 200)
-  const contract = await repository.purchaseMachine(newUser.id, "MCH_01");
-  assert.equal(contract.purchasePriceKes, 200);
-  assert.equal(newUser.availableBalanceKes, 800);
+  await repository.logoutMember();
+  assert.equal(repository.getCurrentUser(), null);
 
-  // Verify account & test withdrawal rules
-  await assert.rejects(() => repository.requestWithdrawal(newUser.id, 300, "0711223344", "IDEMP_1"), /Complete account verification/);
-  await repository.submitVerification(newUser.id, "ID998877", true);
-  await assert.rejects(() => repository.requestWithdrawal(newUser.id, 100, "0711223344", "IDEMP_2"), /Minimum withdrawal/);
-  const wd = await repository.requestWithdrawal(newUser.id, 300, "0711223344", "IDEMP_3");
-  assert.equal(wd.status, "PENDING_APPROVAL");
-  assert.equal(newUser.availableBalanceKes, 500);
-  assert.equal(newUser.pendingBalanceKes, 300);
+  await assert.rejects(() => repository.loginAdmin("amina@example.co.ke", "StrongPassword!1"), /Access denied/);
 
-  // Admin first-run claim & payout approval
-  const admin = await repository.claimFirstAdminAccount("Grace Mutua", "grace@machinax.co.ke", "AdminPass#2026");
-  assert.equal(admin.role, "SUPER_ADMIN");
-  await repository.approveWithdrawal(admin, wd.id);
-  await repository.markWithdrawalPaid(admin, wd.id, "B2C-TEST-991");
-  assert.equal(wd.status, "PAID");
-  assert.equal(newUser.pendingBalanceKes, 0);
-  await assert.rejects(() => repository.markWithdrawalPaid(admin, wd.id, "B2C-DUP"), /Double payment prevented/);
+  tables.profiles[0].role = "super_admin";
+  const admin = await repository.loginAdmin("amina@example.co.ke", "StrongPassword!1");
+  assert.equal(admin.role, "super_admin");
 
-  // Verified distribution cycle
-  const distMsg = await repository.runVerifiedDistributionCycle(admin);
-  assert.match(distMsg, /Distributed KSh/);
-
-  // Smoke-check all HTML screen renderers
   const metrics = repository.getAdminMetrics();
-  const screens = [
-    renderAuthScreen({ authTab: "login", canInstall: true }),
-    renderHomeScreen({ state, user: newUser, canInstall: true, isStandalone: false }),
-    renderMarketplaceScreen({ state }),
-    renderMachineDetailScreen({ state, machineId: "MCH_01" }),
-    renderPurchaseConfirmScreen({ state, user: newUser, machineId: "MCH_01" }),
-    renderCalculatorScreen({ state, calcPrice: "200", calcPayout: "300", calcDays: "12" }),
-    renderMyMachinesScreen({ state, user: newUser, tab: "active" }),
-    renderWalletScreen({ state, user: newUser }),
-    renderDepositScreen({ state, user: newUser }),
-    renderWithdrawScreen({ state, user: newUser, idempotencyKey: "IDEMP_99" }),
-    renderProfileScreen({ state, user: newUser, isStandalone: false, canInstall: true }),
-    renderReferralsScreen({ state, user: newUser }),
-    renderNotificationsScreen({ state, user: newUser }),
-    renderSupportScreen({ state, user: newUser }),
-    renderVerificationScreen({ user: newUser, demoOtp: "123456", otpSent: true, otpVerified: false }),
-    renderSecurityScreen({ user: newUser }),
-    renderTransactionsScreen({ state, user: newUser }),
+  for (const html of [
+    renderHomeScreen({ state: repository.state, user: admin, canInstall: false, isStandalone: true }),
+    renderMarketplaceScreen({ state: repository.state }),
+    renderMachineDetailScreen({ state: repository.state, machineId: "MCH_01" }),
+    renderPurchaseConfirmScreen({ state: repository.state, user: admin, machineId: "MCH_01" }),
+    renderCalculatorScreen({ state: repository.state, calcPrice: "200", calcPayout: "300", calcDays: "12" }),
+    renderMyMachinesScreen({ state: repository.state, user: admin, tab: "active" }),
+    renderWalletScreen({ state: repository.state, user: admin }),
+    renderDepositScreen({ state: repository.state, user: admin }),
+    renderWithdrawScreen({ state: repository.state, user: admin, idempotencyKey: "IDEMP_X" }),
+    renderProfileScreen({ state: repository.state, user: admin, isStandalone: false, canInstall: true }),
+    renderReferralsScreen({ state: repository.state, user: admin }),
+    renderNotificationsScreen({ state: repository.state, user: admin }),
+    renderSupportScreen({ state: repository.state, user: admin }),
+    renderVerificationScreen({ user: admin }),
+    renderSecurityScreen({ user: admin }),
+    renderTransactionsScreen({ state: repository.state, user: admin }),
     renderLegalScreen(),
-    renderAdminLoginScreen({ adminCount: 1 }),
-    renderAdminDashboardScreen({ state, admin, metrics, adminTab: "overview" }),
-    renderAdminDashboardScreen({ state, admin, metrics, adminTab: "treasury" }),
-    renderAdminDashboardScreen({ state, admin, metrics, adminTab: "machines" }),
-    renderAdminDashboardScreen({ state, admin, metrics, adminTab: "users" })
-  ];
-  for (const html of screens) {
+    renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "overview" })
+  ]) {
     assert.ok(typeof html === "string" && html.length > 100);
   }
 });

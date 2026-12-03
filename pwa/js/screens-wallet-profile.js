@@ -6,7 +6,7 @@ import {
   maskPhone
 } from "./security.js";
 import {
-  demoBannerHtml,
+  gatewayNoticeHtml,
   kvRowHtml,
   pillHtml,
   transactionCardHtml
@@ -20,9 +20,11 @@ function statusTone(status) {
     case "PAID":
     case "RESOLVED":
     case "CREDITED":
+    case "REGISTERED":
       return "emerald";
     case "CALLBACK_RECEIVED":
     case "APPROVED":
+    case "PENDING_REVIEW":
       return "neon";
     case "STK_PUSH_SENT":
     case "PENDING_APPROVAL":
@@ -45,15 +47,15 @@ export function renderWalletScreen({ state, user }) {
     <div class="page-container">
       <div>
         <h1 class="display-title">Wallet &amp; M-Pesa</h1>
-        <div class="text-xs text-sage">Safaricom Daraja architecture • Server-verified ledger</div>
+        <div class="text-xs text-sage">PostgreSQL server-verified ledger • Zero client balance editing</div>
       </div>
 
-      ${demoBannerHtml(cfg.isDemoMode)}
+      ${gatewayNoticeHtml(cfg.paymentGatewayConfigured)}
 
       <div class="hero-card">
         <div class="hero-card-bg col">
           <div class="row-between">
-            <span class="mono text-xs text-sage">AVAILABLE BALANCE (SIMULATED)</span>
+            <span class="mono text-xs text-sage">AVAILABLE BALANCE</span>
             ${pillHtml(user.verificationStatus, user.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
           </div>
           <div class="display-amount">${escapeHtml(formatKes(user.availableBalanceKes))}</div>
@@ -71,44 +73,35 @@ export function renderWalletScreen({ state, user }) {
       <div class="card col">
         <div class="row-between">
           <div>
-            <div class="fw-bold text-sm">Safaricom Daraja API Architecture</div>
-            <div class="text-xs text-sage">Never fakes instant payment success</div>
+            <div class="fw-bold text-sm">Safaricom Daraja Payment Integration</div>
+            <div class="text-xs text-sage">${cfg.paymentGatewayConfigured ? "Server webhook verification active" : "Awaiting server-side Daraja Edge Function & keys"}</div>
           </div>
-          ${pillHtml("STAGED PIPELINE", "neon")}
+          ${pillHtml(cfg.paymentGatewayConfigured ? "LIVE GATEWAY" : "NOT CONFIGURED", cfg.paymentGatewayConfigured ? "emerald" : "amber")}
         </div>
         <div class="text-xs text-sage">
-          1. Client requests STK Push (<span class="mono">STK_PUSH_SENT</span>) via authenticated backend.<br/>
-          2. Safaricom Daraja sends signed webhook callback (<span class="mono">CALLBACK_RECEIVED</span>).<br/>
+          1. Client submits STK Push request to a server Edge Function (<span class="mono">STK_PUSH_SENT</span>).<br/>
+          2. Safaricom Daraja sends signed webhook callback to server (<span class="mono">CALLBACK_RECEIVED</span>).<br/>
           3. Server verifies <span class="mono">ResultCode == 0</span>, receipt, and amount before crediting (<span class="mono">VERIFIED_CREDITED</span>).
         </div>
       </div>
 
       <div class="row-between">
-        <div class="fw-bold">M-Pesa Deposits Queue</div>
-        <button class="btn btn-ghost btn-sm" data-action="nav" data-route="deposit">New Deposit</button>
+        <div class="fw-bold">M-Pesa Deposits</div>
+        <button class="btn btn-ghost btn-sm" data-action="nav" data-route="deposit">Details</button>
       </div>
 
       <div class="col">
         ${deposits.length === 0
-          ? `<div class="card text-xs text-sage">No M-Pesa deposits yet. Tap Deposit (M-Pesa) to test the staged Daraja callback flow.</div>`
+          ? `<div class="card text-xs text-sage">No verified M-Pesa deposits recorded yet.</div>`
           : deposits.slice(0, 6).map((d) => `
             <div class="card col">
               <div class="row-between">
                 <div>
                   <div class="fw-bold text-sm">${escapeHtml(formatKes(d.amountKes))} • ${escapeHtml(maskPhone(d.mpesaPhone))}</div>
-                  <div class="text-xs mono text-sage">${escapeHtml(d.checkoutRequestId)}</div>
+                  <div class="text-xs mono text-sage">${escapeHtml(d.checkoutRequestId || d.id)}</div>
                   ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">Receipt: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
                 </div>
                 ${pillHtml(d.status, statusTone(d.status))}
-              </div>
-              <div class="row">
-                ${d.status === "STK_PUSH_SENT" ? `
-                  <button class="btn btn-outline btn-sm" style="flex:1;" data-action="sim-daraja-callback" data-id="${escapeHtml(d.id)}">Simulate Daraja Callback</button>
-                  <button class="btn btn-danger btn-sm" data-action="fail-daraja-deposit" data-id="${escapeHtml(d.id)}">Fail</button>
-                ` : ""}
-                ${d.status === "CALLBACK_RECEIVED" ? `
-                  <button class="btn btn-primary btn-sm" style="flex:1;" data-action="verify-daraja-deposit" data-id="${escapeHtml(d.id)}">Verify &amp; Credit Server-Side</button>
-                ` : ""}
               </div>
             </div>
           `).join("")}
@@ -152,6 +145,7 @@ export function renderWalletScreen({ state, user }) {
 }
 
 export function renderDepositScreen({ state, user }) {
+  const cfg = state.platformConfig;
   const deposits = state.deposits.filter((d) => d.userId === user.id);
   return `
     <div class="topbar">
@@ -159,54 +153,40 @@ export function renderDepositScreen({ state, user }) {
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">M-Pesa Daraja Deposit</div>
-          <div class="topbar-sub">Staged STK Push &amp; Server Reconciliation</div>
+          <div class="topbar-sub">Server-Side Safaricom Webhook Pipeline</div>
         </div>
       </div>
     </div>
     <div class="page-container">
-      ${demoBannerHtml(state.platformConfig.isDemoMode)}
+      ${gatewayNoticeHtml(cfg.paymentGatewayConfigured)}
 
       <div class="card highlighted col">
-        <div class="fw-bold">Initiate Demo M-Pesa STK Push</div>
+        <div class="fw-bold">${cfg.paymentGatewayConfigured ? "M-Pesa STK Push Deposit" : "Live Deposits Disabled (Gateway Not Configured)"}</div>
         <div class="text-xs text-sage">
-          Funds are never credited automatically on button tap. Complete the callback &amp; server-side verification steps below to credit your simulated wallet.
+          Real M-Pesa deposits require Safaricom Daraja credentials and a verified HTTPS callback Edge Function configured on Supabase. Client-side balance simulation is disabled.
         </div>
-        <form id="form-deposit" class="col" style="margin-top:6px;">
-          <div class="field">
-            <label for="dep-phone">Safaricom M-Pesa Phone</label>
-            <input id="dep-phone" name="phone" class="input" required value="${escapeHtml(user.mpesaNumber)}" placeholder="0712345678 or +254712345678" />
+        ${cfg.paymentGatewayConfigured ? `
+          <div class="text-xs text-neon" style="margin-top:4px;">
+            Connect your Daraja STK Push Edge Function endpoint to initiate live payments for ${escapeHtml(maskPhone(user.mpesaNumber))}.
           </div>
-          <div class="field">
-            <label for="dep-amount">Amount (KSh 100 – KSh 150,000)</label>
-            <input id="dep-amount" name="amount" type="number" min="100" max="150000" step="1" class="input" required value="1000" />
-          </div>
-          <button type="submit" class="btn btn-primary btn-full">Send M-Pesa STK Push (Demo)</button>
-        </form>
+        ` : ""}
       </div>
 
-      <div class="fw-bold">Active &amp; Recent Deposit Pipeline</div>
+      <div class="fw-bold">Verified Deposit History</div>
       <div class="col">
         ${deposits.length === 0
-          ? `<div class="card text-xs text-sage">Submit the form above to initiate a simulated STK push.</div>`
+          ? `<div class="card text-xs text-sage">No deposit transactions recorded yet.</div>`
           : deposits.map((d) => `
             <div class="card col">
               <div class="row-between">
                 <div>
                   <div class="fw-bold">${escapeHtml(formatKes(d.amountKes))}</div>
-                  <div class="text-xs mono text-sage">${escapeHtml(d.checkoutRequestId)} • ${escapeHtml(maskPhone(d.mpesaPhone))}</div>
+                  <div class="text-xs mono text-sage">${escapeHtml(d.checkoutRequestId || d.id)} • ${escapeHtml(maskPhone(d.mpesaPhone))}</div>
                   ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">M-Pesa Receipt: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
                   ${d.failureReason ? `<div class="text-xs text-coral">${escapeHtml(d.failureReason)}</div>` : ""}
                 </div>
                 ${pillHtml(d.status, statusTone(d.status))}
               </div>
-              ${d.status === "STK_PUSH_SENT" ? `
-                <div class="row">
-                  <button class="btn btn-outline btn-sm" style="flex:1;" data-action="sim-daraja-callback" data-id="${escapeHtml(d.id)}">1. Simulate Daraja Callback</button>
-                  <button class="btn btn-danger btn-sm" data-action="fail-daraja-deposit" data-id="${escapeHtml(d.id)}">Cancel / Fail</button>
-                </div>` : ""}
-              ${d.status === "CALLBACK_RECEIVED" ? `
-                <button class="btn btn-primary btn-sm btn-full" data-action="verify-daraja-deposit" data-id="${escapeHtml(d.id)}">2. Verify Callback &amp; Credit Wallet</button>
-              ` : ""}
             </div>
           `).join("")}
       </div>
@@ -224,6 +204,11 @@ export function renderWithdrawScreen({ state, user, idempotencyKey }) {
     .filter((w) => w.requestedAt >= startOfDay.getTime() && w.status !== "REJECTED")
     .reduce((sum, w) => sum + w.amountKes, 0);
   const remainingDailyCap = Math.max(0, cfg.maxPlatformDailyWithdrawalKes - usedToday);
+  const canSubmit =
+    cfg.paymentGatewayConfigured &&
+    user.verificationStatus === "VERIFIED" &&
+    !hasPending &&
+    user.availableBalanceKes >= cfg.minWithdrawalKes;
 
   return `
     <div class="topbar">
@@ -236,7 +221,7 @@ export function renderWithdrawScreen({ state, user, idempotencyKey }) {
       </div>
     </div>
     <div class="page-container">
-      ${demoBannerHtml(cfg.isDemoMode)}
+      ${gatewayNoticeHtml(cfg.paymentGatewayConfigured)}
 
       <div class="hero-card">
         <div class="hero-card-bg col">
@@ -246,22 +231,22 @@ export function renderWithdrawScreen({ state, user, idempotencyKey }) {
           ${kvRowHtml("Platform Daily Cap", formatKesCompact(cfg.maxPlatformDailyWithdrawalKes))}
           ${kvRowHtml("Remaining Cap Today", formatKesCompact(remainingDailyCap), "text-emerald")}
           ${kvRowHtml("Processing Days", `${cfg.withdrawalDayOne} & ${cfg.withdrawalDayTwo}`)}
-          ${kvRowHtml("Registered M-Pesa", maskPhone(user.mpesaNumber))}
+          ${kvRowHtml("Registered M-Pesa", user.mpesaNumber ? maskPhone(user.mpesaNumber) : "Not set")}
         </div>
       </div>
 
       ${user.verificationStatus !== "VERIFIED" ? `
         <div class="card col">
-          <div class="fw-bold text-amber">Verification Required Before Withdrawal</div>
-          <div class="text-xs text-sage">Complete phone OTP &amp; KYC reference verification first.</div>
-          <button class="btn btn-outline btn-full" data-action="nav" data-route="verification">Verify Account</button>
+          <div class="fw-bold text-amber">KYC Verification Required Before Withdrawal</div>
+          <div class="text-xs text-sage">Submit your National ID / Passport reference in Verification and await Admin compliance approval.</div>
+          <button class="btn btn-outline btn-full" data-action="nav" data-route="verification">Go to Verification</button>
         </div>` : ""}
 
       ${hasPending ? `
         <div class="card col">
           <div class="fw-bold text-amber">Active Withdrawal Request Pending</div>
           <div class="text-xs text-sage">
-            Duplicate withdrawal requests are blocked while your current request is awaiting Admin approval or B2C payout.
+            Duplicate withdrawal requests are blocked while your current request is awaiting Admin review.
           </div>
         </div>` : ""}
 
@@ -278,8 +263,8 @@ export function renderWithdrawScreen({ state, user, idempotencyKey }) {
             <input id="wd-phone" name="phone" class="input" required value="${escapeHtml(user.mpesaNumber)}" />
           </div>
           <div class="text-xs mono text-sage">Idempotency Token: ${escapeHtml(idempotencyKey)}</div>
-          <button type="submit" class="btn btn-primary btn-full" ${user.verificationStatus !== "VERIFIED" || hasPending ? "disabled" : ""}>
-            Submit Withdrawal Request
+          <button type="submit" class="btn btn-primary btn-full" ${canSubmit ? "" : "disabled"}>
+            ${cfg.paymentGatewayConfigured ? "Submit Withdrawal Request" : "Withdrawals Disabled Until Gateway Configured"}
           </button>
         </form>
       </div>
@@ -308,6 +293,7 @@ export function renderWithdrawScreen({ state, user, idempotencyKey }) {
 
 export function renderProfileScreen({ state, user, isStandalone, canInstall }) {
   const unread = state.notifications.filter((n) => n.userId === user.id && !n.isRead).length;
+  const isAdmin = user.role === "super_admin" || user.role === "finance_admin" || user.role === "operations_admin";
   return `
     <div class="page-container">
       <div>
@@ -322,19 +308,20 @@ export function renderProfileScreen({ state, user, isStandalone, canInstall }) {
               <div class="display-title">${escapeHtml(user.fullName)}</div>
               <div class="mono text-xs text-neon">${escapeHtml(user.memberId)}</div>
             </div>
-            ${pillHtml(user.verificationStatus, user.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
+            ${pillHtml(user.verificationStatus, user.verificationStatus === "VERIFIED" ? "emerald" : user.verificationStatus === "PENDING_REVIEW" ? "neon" : "amber")}
           </div>
           ${kvRowHtml("Email", user.email)}
-          ${kvRowHtml("Registered Phone", maskPhone(user.phoneNumber))}
+          ${kvRowHtml("Account Role", user.role.toUpperCase())}
+          ${kvRowHtml("Registered Phone", user.phoneNumber ? maskPhone(user.phoneNumber) : "Not set")}
           ${kvRowHtml("Referral Code", user.referralCode, "text-neon")}
-          ${kvRowHtml("KYC Ref", user.kycDocumentRef || "Pending submission")}
+          ${kvRowHtml("KYC Ref", user.kycDocumentRef || "Not submitted")}
         </div>
       </div>
 
       <div class="card col">
         <div class="fw-bold text-sm">Registered M-Pesa Payout Number</div>
         <form id="form-update-mpesa" class="row">
-          <input name="mpesaPhone" class="input" style="flex:1;" value="${escapeHtml(user.mpesaNumber)}" required />
+          <input name="mpesaPhone" class="input" style="flex:1;" value="${escapeHtml(user.mpesaNumber)}" required placeholder="0712345678" />
           <button type="submit" class="btn btn-outline btn-sm">Save</button>
         </form>
       </div>
@@ -342,11 +329,11 @@ export function renderProfileScreen({ state, user, isStandalone, canInstall }) {
       <div class="card col" style="gap:10px;">
         <div class="fw-bold text-sm">Account &amp; Platform Menu</div>
         <button class="btn btn-ghost btn-full" style="justify-content:space-between;" data-action="nav" data-route="verification">
-          <span>Account Verification (KYC &amp; OTP)</span>
-          <span class="text-neon">${user.verificationStatus === "VERIFIED" ? "Verified →" : "Verify →"}</span>
+          <span>Account Verification (KYC)</span>
+          <span class="text-neon">${escapeHtml(user.verificationStatus)} →</span>
         </button>
         <button class="btn btn-ghost btn-full" style="justify-content:space-between;" data-action="nav" data-route="security">
-          <span>Password &amp; Crypto Security</span>
+          <span>Password &amp; Session Security</span>
           <span class="text-sage">Manage →</span>
         </button>
         <button class="btn btn-ghost btn-full" style="justify-content:space-between;" data-action="nav" data-route="transactions">
@@ -374,13 +361,14 @@ export function renderProfileScreen({ state, user, isStandalone, canInstall }) {
             <span>Install MACHINAX PWA on Android</span>
             <span class="text-neon">${canInstall ? "Install →" : "Guide →"}</span>
           </button>` : ""}
-        <button class="btn btn-outline btn-full" style="justify-content:space-between;" data-action="nav" data-route="admin">
-          <span>Secure Admin Governance Portal</span>
-          <span class="text-amber">Admin →</span>
-        </button>
+        ${isAdmin ? `
+          <button class="btn btn-outline btn-full" style="justify-content:space-between;" data-action="nav" data-route="admin">
+            <span>Admin Governance Portal</span>
+            <span class="text-amber">${escapeHtml(user.role)} →</span>
+          </button>` : ""}
       </div>
 
-      <button class="btn btn-danger btn-full" data-action="member-logout">Sign Out of Member Session</button>
+      <button class="btn btn-danger btn-full" data-action="member-logout">Sign Out</button>
     </div>
   `;
 }
@@ -401,7 +389,6 @@ export function renderReferralsScreen({ state, user }) {
       </div>
     </div>
     <div class="page-container">
-      ${demoBannerHtml(cfg.isDemoMode)}
       <div class="hero-card">
         <div class="hero-card-bg col">
           <div class="mono text-xs text-sage">YOUR UNIQUE REFERRAL CODE</div>
@@ -418,7 +405,7 @@ export function renderReferralsScreen({ state, user }) {
         ${kvRowHtml("Marketing Budget Cap", formatKesCompact(cfg.marketingBudgetKes))}
         ${kvRowHtml("Marketing Spent to Date", formatKesCompact(cfg.marketingBudgetSpentKes))}
         ${kvRowHtml("Remaining Bonus Pool", formatKesCompact(remainingBudget), "text-neon")}
-        ${kvRowHtml("Bonus Per Qualified Signup", formatKesCompact(cfg.referralBonusKes))}
+        ${kvRowHtml("Configured Bonus Rate", formatKesCompact(cfg.referralBonusKes))}
         ${kvRowHtml("Your Referral Earnings", formatKes(user.referralBonusEarnedKes), "text-emerald")}
         <div class="text-xs text-amber" style="margin-top:4px;">
           Anti-Pyramid Safeguard: Referral incentives are paid strictly from MACHINAX's approved marketing budget — never from new members' deposits or machine purchases.
@@ -438,7 +425,7 @@ export function renderReferralsScreen({ state, user }) {
               </div>
               <div style="text-align:right;">
                 <div class="mono fw-bold text-neon">+${escapeHtml(formatKesCompact(r.bonusAmountKes))}</div>
-                ${pillHtml(r.status, "emerald")}
+                ${pillHtml(r.status, statusTone(r.status))}
               </div>
             </div>
           `).join("")}
@@ -506,11 +493,11 @@ export function renderSupportScreen({ state, user }) {
           </div>
           <div class="field">
             <label for="sup-sub">Subject</label>
-            <input id="sup-sub" name="subject" class="input" required minlength="3" placeholder="e.g. Callback reconciliation query" />
+            <input id="sup-sub" name="subject" class="input" required minlength="3" placeholder="e.g. Verification status question" />
           </div>
           <div class="field">
             <label for="sup-msg">Message</label>
-            <textarea id="sup-msg" name="message" rows="3" class="textarea" required minlength="8" placeholder="Describe your question or transaction reference..."></textarea>
+            <textarea id="sup-msg" name="message" rows="3" class="textarea" required minlength="8" placeholder="Describe your question or reference..."></textarea>
           </div>
           <button type="submit" class="btn btn-primary btn-full">Submit Support Ticket</button>
         </form>
@@ -540,57 +527,53 @@ export function renderSupportScreen({ state, user }) {
   `;
 }
 
-export function renderVerificationScreen({ user, demoOtp, otpSent, otpVerified }) {
+export function renderVerificationScreen({ user }) {
+  const isVerified = user.verificationStatus === "VERIFIED";
+  const isPending = user.verificationStatus === "PENDING_REVIEW";
   return `
     <div class="topbar">
       <div class="topbar-left">
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">Account Verification</div>
-          <div class="topbar-sub">Kenyan Phone OTP &amp; Identity Reference</div>
+          <div class="topbar-sub">Identity Reference &amp; Compliance Review</div>
         </div>
       </div>
     </div>
     <div class="page-container">
-      ${demoBannerHtml(true)}
       <div class="card highlighted col">
         <div class="row-between">
-          <div class="fw-bold">Current Status</div>
-          ${pillHtml(user.verificationStatus, user.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
+          <div class="fw-bold">Current KYC Status</div>
+          ${pillHtml(user.verificationStatus, statusTone(user.verificationStatus))}
         </div>
         ${kvRowHtml("Member ID", user.memberId)}
-        ${kvRowHtml("Registered Phone", maskPhone(user.phoneNumber))}
+        ${kvRowHtml("Registered Phone", user.phoneNumber ? maskPhone(user.phoneNumber) : "Not set")}
         ${kvRowHtml("Document Reference", user.kycDocumentRef || "Not submitted")}
       </div>
 
-      <div class="card col">
-        <div class="fw-bold">Step 1: Kenyan Phone Demo OTP</div>
-        <div class="text-xs text-sage">Verify possession of ${escapeHtml(maskPhone(user.phoneNumber))}.</div>
-        <div class="row">
-          <button class="btn btn-outline btn-sm" data-action="send-demo-otp">${otpSent ? "Resend Demo OTP" : "Send Demo OTP"}</button>
-          ${otpVerified ? pillHtml("OTP VERIFIED", "emerald") : ""}
+      ${isVerified ? `
+        <div class="card text-sm text-emerald">
+          Your member identity is verified by compliance.
         </div>
-        ${otpSent && !otpVerified ? `
-          <div class="text-xs text-amber">Demo OTP Code (for testing): <span class="mono fw-bold">${escapeHtml(demoOtp)}</span></div>
-          <form id="form-verify-otp" class="row">
-            <input name="otp" class="input" style="flex:1;" placeholder="Enter 6-digit Demo OTP" required />
-            <button type="submit" class="btn btn-primary btn-sm">Confirm OTP</button>
-          </form>
-        ` : ""}
-      </div>
-
-      <div class="card col">
-        <div class="fw-bold">Step 2: Identity Reference Submission</div>
-        <form id="form-verify-kyc" class="col">
-          <div class="field">
-            <label for="kyc-ref">Kenyan National ID or Passport Reference</label>
-            <input id="kyc-ref" name="docRef" class="input" required minlength="4" placeholder="e.g. 34567890" />
+      ` : isPending ? `
+        <div class="card text-sm text-neon">
+          Your identity reference (${escapeHtml(user.kycDocumentRef)}) is queued for Admin compliance review.
+        </div>
+      ` : `
+        <div class="card col">
+          <div class="fw-bold">Submit Identity Reference for Review</div>
+          <div class="text-xs text-sage">
+            Accounts can only be marked VERIFIED by an authorized Compliance Admin in PostgreSQL.
           </div>
-          <button type="submit" class="btn btn-primary btn-full" ${otpVerified ? "" : "disabled"}>
-            Submit Verification
-          </button>
-        </form>
-      </div>
+          <form id="form-verify-kyc" class="col">
+            <div class="field">
+              <label for="kyc-ref">Kenyan National ID or Passport Reference</label>
+              <input id="kyc-ref" name="docRef" class="input" required minlength="4" placeholder="e.g. 34567890" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Submit for Admin Review</button>
+          </form>
+        </div>
+      `}
     </div>
   `;
 }
@@ -601,25 +584,25 @@ export function renderSecurityScreen({ user }) {
       <div class="topbar-left">
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
-          <div class="topbar-title">Security &amp; Cryptography</div>
-          <div class="topbar-sub">PBKDF2 key derivation &amp; immutable hashes</div>
+          <div class="topbar-title">Security &amp; Sessions</div>
+          <div class="topbar-sub">Supabase Auth &amp; PostgreSQL Row Level Security</div>
         </div>
       </div>
     </div>
     <div class="page-container">
       <div class="card col">
         <div class="fw-bold">Security Architecture</div>
-        ${kvRowHtml("Password Derivation", "PBKDF2-HMAC-SHA256 (12,000 iter)")}
-        ${kvRowHtml("Per-Account Salt", "16-byte CSPRNG")}
-        ${kvRowHtml("Ledger & Audit Integrity", "SHA-256 Checksums")}
+        ${kvRowHtml("Authentication", "Supabase Auth (JWT + Auto-Refresh)")}
+        ${kvRowHtml("Database Isolation", "PostgreSQL Row Level Security (RLS)")}
+        ${kvRowHtml("Ledger Integrity", "Server-Computed SHA-256 Hashes")}
         ${kvRowHtml("Member Identifier", user.memberId)}
         <div class="text-xs text-sage">
-          All state in this PWA Demo Mode persists locally in IndexedDB inside your browser. Zero API secrets or Daraja private keys are embedded in client files.
+          Your profile, wallet, and ledger rows are isolated server-side to your authenticated UID. Wallet balances cannot be altered from the browser.
         </div>
       </div>
 
       <div class="card highlighted col">
-        <div class="fw-bold">Change Member Password</div>
+        <div class="fw-bold">Change Account Password</div>
         <form id="form-change-password" class="col">
           <div class="field">
             <label for="pwd-cur">Current Password</label>
@@ -658,7 +641,7 @@ export function renderTransactionsScreen({ state, user, filter = "ALL" }) {
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">Immutable Transaction Ledger</div>
-          <div class="topbar-sub">${all.length} append-only entries with SHA-256 hashes</div>
+          <div class="topbar-sub">${all.length} server-verified entries with SHA-256 hashes</div>
         </div>
       </div>
     </div>
@@ -689,15 +672,15 @@ export function renderLegalScreen() {
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">Legal &amp; Compliance Disclosures</div>
-          <div class="topbar-sub">Kenya Operating &amp; Demo Mode Terms</div>
+          <div class="topbar-sub">Kenya Operating &amp; Payment Terms</div>
         </div>
       </div>
     </div>
     <div class="page-container">
       <div class="card highlighted col">
-        <div class="fw-bold text-amber">1. Demo Mode &amp; Simulated Balances</div>
+        <div class="fw-bold text-amber">1. Payment Gateway Readiness</div>
         <div class="text-sm text-sage">
-          This MACHINAX Progressive Web App runs in Demo Mode for evaluation and architecture verification. Simulated Kenyan Shilling (KSh) balances, Daraja callbacks, and payouts do not constitute real funds or live M-Pesa transfers.
+          M-Pesa deposits and B2C withdrawals remain disabled until server-side Safaricom Daraja credentials, signed webhook validation, and payment reconciliation are configured and verified.
         </div>
       </div>
       <div class="card col">
@@ -715,7 +698,7 @@ export function renderLegalScreen() {
       <div class="card col">
         <div class="fw-bold">4. Data Protection (Kenya DPA 2019)</div>
         <div class="text-sm text-sage">
-          Member phone numbers, KYC references, and transaction records are minimized, masked in public logs, and isolated per account. Production deployments enforce TLS encryption, Daraja webhook HMAC/IP verification, and server-side RBAC.
+          Member phone numbers, KYC references, and transaction records are isolated per authenticated account via PostgreSQL Row Level Security (RLS), TLS encryption, and server-side RBAC.
         </div>
       </div>
     </div>

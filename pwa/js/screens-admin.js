@@ -9,50 +9,49 @@ import {
 import {
   kvRowHtml,
   pillHtml,
+  supabaseConfigNoticeHtml,
   transactionCardHtml
 } from "./illustrations.js";
 
-export function renderAdminLoginScreen({ adminCount }) {
-  const isFirstRun = adminCount === 0;
+export function renderAdminLoginScreen({ user, supabaseConfigured }) {
   return `
     <div class="topbar">
       <div class="topbar-left">
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">Admin Governance Portal</div>
-          <div class="topbar-sub">Role-Based Access Control • No Hardcoded Passwords</div>
+          <div class="topbar-sub">Supabase Role-Based Access Control (RLS Enforced)</div>
         </div>
       </div>
     </div>
     <div class="auth-container">
-      <div class="card highlighted col">
-        ${isFirstRun ? `
+      ${supabaseConfigNoticeHtml(supabaseConfigured)}
+
+      ${user ? `
+        <div class="card highlighted col">
           <div class="row-between">
-            <div class="display-title">First-Run Super Admin Setup</div>
-            ${pillHtml("SUPER ADMIN", "neon")}
+            <div class="display-title">Admin Role Required</div>
+            ${pillHtml(user.role.toUpperCase(), "amber")}
+          </div>
+          <div class="text-sm text-sage">
+            Signed in as <strong>${escapeHtml(user.email)}</strong>. Your account role is currently <span class="mono">${escapeHtml(user.role)}</span>, which does not have Admin Console privileges.
           </div>
           <div class="text-xs text-sage">
-            No administrator credentials are hardcoded in MACHINAX. Claim the first Super Admin seat locally to manage treasury approvals, machine pricing, and audit logs.
+            For security, visitors cannot claim admin access in the browser. A database owner must grant <span class="mono">super_admin</span>, <span class="mono">finance_admin</span>, or <span class="mono">operations_admin</span> in Supabase SQL Editor.
           </div>
-          <form id="form-admin-claim" class="col" style="margin-top:6px;">
-            <div class="field">
-              <label for="adm-claim-name">Administrator Name</label>
-              <input id="adm-claim-name" name="fullName" class="input" required minlength="3" placeholder="e.g. Grace Mutua" />
-            </div>
-            <div class="field">
-              <label for="adm-claim-email">Admin Email</label>
-              <input id="adm-claim-email" name="email" type="email" class="input" required placeholder="admin@machinax.co.ke" />
-            </div>
-            <div class="field">
-              <label for="adm-claim-pwd">Strong Password (min 8 chars)</label>
-              <input id="adm-claim-pwd" name="password" type="password" class="input" required minlength="8" />
-            </div>
-            <button type="submit" class="btn btn-primary btn-full">Claim Super Admin Access</button>
-          </form>
-        ` : `
+          <div class="row" style="margin-top:8px;">
+            <button class="btn btn-outline" style="flex:1;" data-action="nav" data-route="home">Back to App</button>
+            <button class="btn btn-danger" data-action="member-logout">Sign Out</button>
+          </div>
+        </div>
+      ` : `
+        <div class="card highlighted col">
           <div class="row-between">
             <div class="display-title">Administrator Sign In</div>
             ${pillHtml("RBAC LOCK", "amber")}
+          </div>
+          <div class="text-xs text-sage">
+            Sign in with a registered Supabase account that has been assigned an Admin role in PostgreSQL (<span class="mono">profiles.role</span>). No hardcoded passwords or visitor admin claims exist.
           </div>
           <form id="form-admin-login" class="col" style="margin-top:6px;">
             <div class="field">
@@ -60,13 +59,15 @@ export function renderAdminLoginScreen({ adminCount }) {
               <input id="adm-email" name="email" type="email" class="input" required />
             </div>
             <div class="field">
-              <label for="adm-pwd">Admin Password</label>
+              <label for="adm-pwd">Password</label>
               <input id="adm-pwd" name="password" type="password" class="input" required />
             </div>
-            <button type="submit" class="btn btn-primary btn-full">Sign In to Admin Console</button>
+            <button type="submit" class="btn btn-primary btn-full" ${supabaseConfigured ? "" : "disabled"}>
+              Sign In to Admin Console
+            </button>
           </form>
-        `}
-      </div>
+        </div>
+      `}
     </div>
   `;
 }
@@ -101,10 +102,10 @@ export function renderAdminDashboardScreen({
         <button class="icon-btn" data-action="back" aria-label="Back to Member App">←</button>
         <div>
           <div class="topbar-title">MACHINAX Admin</div>
-          <div class="topbar-sub">${escapeHtml(admin.fullName)} • ${escapeHtml(admin.role)}</div>
+          <div class="topbar-sub">${escapeHtml(admin.fullName)} • ${escapeHtml(admin.role.toUpperCase())}</div>
         </div>
       </div>
-      <button class="btn btn-danger btn-sm" data-action="admin-logout">Lock</button>
+      <button class="btn btn-danger btn-sm" data-action="member-logout">Sign Out</button>
     </div>
 
     <div class="page-container">
@@ -145,6 +146,7 @@ export function renderAdminDashboardScreen({
 
         <div class="card highlighted col">
           <div class="fw-bold">Verified Business Revenue &amp; Obligations</div>
+          ${kvRowHtml("M-Pesa Daraja Gateway", cfg.paymentGatewayConfigured ? "CONFIGURED" : "NOT CONFIGURED", cfg.paymentGatewayConfigured ? "text-emerald" : "text-amber")}
           ${kvRowHtml("Verified Business Revenue", formatKes(metrics.verifiedBusinessRevenueKes), "text-emerald")}
           ${kvRowHtml("Documented Operating Expenses", formatKes(metrics.operatingExpensesKes))}
           ${kvRowHtml("Net Distributable Revenue", formatKes(metrics.netRevenueKes), "text-neon")}
@@ -196,33 +198,26 @@ export function renderAdminDashboardScreen({
           </form>
         </div>
 
-        ${admin.role === "SUPER_ADMIN" ? `
+        ${admin.role === "super_admin" ? `
           <div class="card col">
-            <div class="fw-bold">Provision Secondary Admin Role</div>
-            <form id="form-admin-create-role" class="col">
-              <div class="grid-2">
-                <div class="field">
-                  <label>Full Name</label>
-                  <input name="fullName" class="input" required />
-                </div>
-                <div class="field">
-                  <label>Role</label>
-                  <select name="role" class="select">
-                    ${ADMIN_ROLES.map((r) => `<option value="${r.id}">${escapeHtml(r.label)}</option>`).join("")}
-                  </select>
-                </div>
+            <div class="fw-bold">Assign Role to Registered User (Super Admin)</div>
+            <div class="text-xs text-sage">Promotes or demotes an already-registered user securely via PostgreSQL RPC.</div>
+            <form id="form-admin-assign-role" class="col">
+              <div class="field">
+                <label>Select Registered User</label>
+                <select name="targetUserId" class="select" required>
+                  ${state.users.map((u) => `
+                    <option value="${escapeHtml(u.id)}">${escapeHtml(u.fullName)} (${escapeHtml(u.email)}) — ${escapeHtml(u.role)}</option>
+                  `).join("")}
+                </select>
               </div>
-              <div class="grid-2">
-                <div class="field">
-                  <label>Admin Email</label>
-                  <input name="email" type="email" class="input" required />
-                </div>
-                <div class="field">
-                  <label>Password (min 8)</label>
-                  <input name="password" type="password" class="input" required minlength="8" />
-                </div>
+              <div class="field">
+                <label>New Role</label>
+                <select name="role" class="select">
+                  ${ADMIN_ROLES.map((r) => `<option value="${r.id}">${escapeHtml(r.label)}</option>`).join("")}
+                </select>
               </div>
-              <button type="submit" class="btn btn-ghost btn-full">Create Admin Account</button>
+              <button type="submit" class="btn btn-ghost btn-full">Update User Role</button>
             </form>
           </div>
         ` : ""}
@@ -231,55 +226,52 @@ export function renderAdminDashboardScreen({
       ${adminTab === "treasury" ? `
         <div class="fw-bold">Withdrawal Requests &amp; B2C Disbursement Queue</div>
         <div class="col">
-          ${state.withdrawals.map((w) => `
-            <div class="card col">
-              <div class="row-between">
-                <div>
-                  <div class="fw-bold">${escapeHtml(w.userName)} • ${escapeHtml(formatKes(w.amountKes))}</div>
-                  <div class="text-xs text-sage">${escapeHtml(maskPhone(w.mpesaPhone))} • ${escapeHtml(w.scheduledWindow)}</div>
-                  <div class="text-xs mono text-sage">${escapeHtml(w.id)} • ${escapeHtml(formatDateTime(w.requestedAt))}</div>
-                  ${w.mpesaB2cReceipt ? `<div class="text-xs mono text-neon">B2C Receipt: ${escapeHtml(w.mpesaB2cReceipt)}</div>` : ""}
-                  ${w.rejectionReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(w.rejectionReason)}</div>` : ""}
+          ${state.withdrawals.length === 0
+            ? `<div class="card text-xs text-sage">No withdrawal requests submitted yet.</div>`
+            : state.withdrawals.map((w) => `
+              <div class="card col">
+                <div class="row-between">
+                  <div>
+                    <div class="fw-bold">${escapeHtml(w.userName)} • ${escapeHtml(formatKes(w.amountKes))}</div>
+                    <div class="text-xs text-sage">${escapeHtml(maskPhone(w.mpesaPhone))} • ${escapeHtml(w.scheduledWindow)}</div>
+                    <div class="text-xs mono text-sage">${escapeHtml(w.id)} • ${escapeHtml(formatDateTime(w.requestedAt))}</div>
+                    ${w.mpesaB2cReceipt ? `<div class="text-xs mono text-neon">B2C Receipt: ${escapeHtml(w.mpesaB2cReceipt)}</div>` : ""}
+                    ${w.rejectionReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(w.rejectionReason)}</div>` : ""}
+                  </div>
+                  ${pillHtml(w.status, w.status === "PAID" ? "emerald" : w.status === "APPROVED" ? "neon" : w.status === "REJECTED" ? "coral" : "amber")}
                 </div>
-                ${pillHtml(w.status, w.status === "PAID" ? "emerald" : w.status === "APPROVED" ? "neon" : w.status === "REJECTED" ? "coral" : "amber")}
+                <div class="row">
+                  ${w.status === "PENDING_APPROVAL" ? `
+                    <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-approve-wd" data-id="${escapeHtml(w.id)}">Approve</button>
+                    <button class="btn btn-danger btn-sm" style="flex:1;" data-action="admin-open-reject-wd" data-id="${escapeHtml(w.id)}">Reject</button>
+                  ` : ""}
+                  ${w.status === "APPROVED" ? `
+                    <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-paid-wd" data-id="${escapeHtml(w.id)}" ${cfg.paymentGatewayConfigured ? "" : "disabled"}>
+                      ${cfg.paymentGatewayConfigured ? "Mark Paid (B2C)" : "B2C Disabled"}
+                    </button>
+                    <button class="btn btn-danger btn-sm" data-action="admin-open-reject-wd" data-id="${escapeHtml(w.id)}">Reject</button>
+                  ` : ""}
+                </div>
               </div>
-              <div class="row">
-                ${w.status === "PENDING_APPROVAL" ? `
-                  <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-approve-wd" data-id="${escapeHtml(w.id)}">Approve</button>
-                  <button class="btn btn-danger btn-sm" style="flex:1;" data-action="admin-open-reject-wd" data-id="${escapeHtml(w.id)}">Reject</button>
-                ` : ""}
-                ${w.status === "APPROVED" ? `
-                  <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-paid-wd" data-id="${escapeHtml(w.id)}">Mark Paid (B2C)</button>
-                  <button class="btn btn-danger btn-sm" data-action="admin-open-reject-wd" data-id="${escapeHtml(w.id)}">Reject</button>
-                ` : ""}
-              </div>
-            </div>
-          `).join("")}
+            `).join("")}
         </div>
 
-        <div class="fw-bold" style="margin-top:8px;">M-Pesa Daraja Deposit Reconciliation</div>
+        <div class="fw-bold" style="margin-top:8px;">Server-Verified M-Pesa Deposits</div>
         <div class="col">
-          ${state.deposits.map((d) => `
-            <div class="card col">
-              <div class="row-between">
-                <div>
-                  <div class="fw-bold text-sm">${escapeHtml(d.userName)} • ${escapeHtml(formatKes(d.amountKes))}</div>
-                  <div class="text-xs mono text-sage">${escapeHtml(d.checkoutRequestId)} • ${escapeHtml(maskPhone(d.mpesaPhone))}</div>
-                  ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
+          ${state.deposits.length === 0
+            ? `<div class="card text-xs text-sage">No M-Pesa deposits recorded yet.</div>`
+            : state.deposits.map((d) => `
+              <div class="card col">
+                <div class="row-between">
+                  <div>
+                    <div class="fw-bold text-sm">${escapeHtml(d.userName)} • ${escapeHtml(formatKes(d.amountKes))}</div>
+                    <div class="text-xs mono text-sage">${escapeHtml(d.checkoutRequestId || d.id)} • ${escapeHtml(maskPhone(d.mpesaPhone))}</div>
+                    ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
+                  </div>
+                  ${pillHtml(d.status, d.status === "VERIFIED_CREDITED" ? "emerald" : d.status === "CALLBACK_RECEIVED" ? "neon" : d.status === "FAILED" ? "coral" : "amber")}
                 </div>
-                ${pillHtml(d.status, d.status === "VERIFIED_CREDITED" ? "emerald" : d.status === "CALLBACK_RECEIVED" ? "neon" : d.status === "FAILED" ? "coral" : "amber")}
               </div>
-              <div class="row">
-                ${d.status === "STK_PUSH_SENT" ? `
-                  <button class="btn btn-outline btn-sm" style="flex:1;" data-action="sim-daraja-callback" data-id="${escapeHtml(d.id)}">Sim Callback</button>
-                  <button class="btn btn-danger btn-sm" data-action="fail-daraja-deposit" data-id="${escapeHtml(d.id)}">Fail</button>
-                ` : ""}
-                ${d.status === "CALLBACK_RECEIVED" ? `
-                  <button class="btn btn-primary btn-sm" style="flex:1;" data-action="verify-daraja-deposit" data-id="${escapeHtml(d.id)}">Verify &amp; Credit</button>
-                ` : ""}
-              </div>
-            </div>
-          `).join("")}
+            `).join("")}
         </div>
       ` : ""}
 
@@ -293,7 +285,7 @@ export function renderAdminDashboardScreen({
           </form>
         </div>
 
-        <div class="fw-bold">Configure 12 Machine Packages</div>
+        <div class="fw-bold">Configure ${state.machines.length} Machine Packages</div>
         <div class="grid-auto">
           ${state.machines.map((m) => `
             <form class="card col" data-form="admin-machine" data-id="${escapeHtml(m.id)}">
@@ -340,8 +332,8 @@ export function renderAdminDashboardScreen({
               <div class="row-between">
                 <div>
                   <div class="fw-bold">${escapeHtml(u.fullName)}</div>
-                  <div class="text-xs mono text-neon">${escapeHtml(u.memberId)} • ${escapeHtml(maskPhone(u.phoneNumber))}</div>
-                  <div class="text-xs text-sage">${escapeHtml(u.email)}</div>
+                  <div class="text-xs mono text-neon">${escapeHtml(u.memberId)} • ${escapeHtml(u.phoneNumber ? maskPhone(u.phoneNumber) : "No phone")}</div>
+                  <div class="text-xs text-sage">${escapeHtml(u.email)} • Role: ${escapeHtml(u.role)}</div>
                 </div>
                 <div class="col" style="align-items:flex-end;gap:4px;">
                   ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
@@ -367,24 +359,28 @@ export function renderAdminDashboardScreen({
 
         <div class="fw-bold" style="margin-top:8px;">Support Tickets Queue</div>
         <div class="col">
-          ${state.supportTickets.map((t) => `
-            <form class="card col" data-form="admin-reply-ticket" data-id="${escapeHtml(t.id)}">
-              <div class="row-between">
-                <div class="fw-bold text-sm">${escapeHtml(t.subject)}</div>
-                ${pillHtml(t.status, t.status === "RESOLVED" ? "emerald" : "amber")}
-              </div>
-              <div class="text-xs text-sage">${escapeHtml(t.userName)} • ${escapeHtml(t.category)}</div>
-              <div class="text-xs">${escapeHtml(t.message)}</div>
-              <input name="reply" class="input" value="${escapeHtml(t.adminReply)}" placeholder="Enter official reply..." required />
-              <button type="submit" class="btn btn-outline btn-sm">Reply &amp; Resolve</button>
-            </form>
-          `).join("")}
+          ${state.supportTickets.length === 0
+            ? `<div class="card text-xs text-sage">No support tickets submitted yet.</div>`
+            : state.supportTickets.map((t) => `
+              <form class="card col" data-form="admin-reply-ticket" data-id="${escapeHtml(t.id)}">
+                <div class="row-between">
+                  <div class="fw-bold text-sm">${escapeHtml(t.subject)}</div>
+                  ${pillHtml(t.status, t.status === "RESOLVED" ? "emerald" : "amber")}
+                </div>
+                <div class="text-xs text-sage">${escapeHtml(t.userName)} • ${escapeHtml(t.category)}</div>
+                <div class="text-xs">${escapeHtml(t.message)}</div>
+                <input name="reply" class="input" value="${escapeHtml(t.adminReply)}" placeholder="Enter official reply..." required />
+                <button type="submit" class="btn btn-outline btn-sm">Reply &amp; Resolve</button>
+              </form>
+            `).join("")}
         </div>
 
         <div class="fw-bold" style="margin-top:8px;">Searchable Transaction Report</div>
         <input id="admin-tx-search" class="input" value="${escapeHtml(txSearch)}" placeholder="Filter by reference code, type, or description..." />
         <div class="col">
-          ${filteredTxs.slice(0, 15).map(transactionCardHtml).join("")}
+          ${filteredTxs.length === 0
+            ? `<div class="card text-xs text-sage">No matching transactions.</div>`
+            : filteredTxs.slice(0, 15).map(transactionCardHtml).join("")}
         </div>
 
         <div class="fw-bold" style="margin-top:8px;">Immutable Audit Logs (${state.auditLogs.length})</div>

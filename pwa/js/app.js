@@ -40,6 +40,8 @@ const ui = {
   route: "home",
   history: [],
   authTab: "login",
+  emailNotice: "",
+  recoveryMode: false,
   marketCategory: "ALL",
   marketSearch: "",
   selectedMachineId: "MCH_01",
@@ -52,9 +54,6 @@ const ui = {
   calcPayout: "300",
   calcDays: "12",
   withdrawIdempotencyKey: generateId("IDEMP"),
-  demoOtp: String(Math.floor(100000 + Math.random() * 900000)),
-  otpSent: false,
-  otpVerified: false,
   deferredInstallPrompt: null,
   isStandalone: window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true,
   modal: null // { type: "install-guide" | "reject-wd" | "paid-wd", id?: string }
@@ -69,7 +68,7 @@ function showToast(message) {
   root.appendChild(el);
   setTimeout(() => {
     el.remove();
-  }, 3600);
+  }, 4000);
 }
 
 function navigate(nextRoute, { pushHistory = true } = {}) {
@@ -90,8 +89,7 @@ function navigate(nextRoute, { pushHistory = true } = {}) {
 
 function navigateBack() {
   if (ui.history.length > 0) {
-    const prev = ui.history.pop();
-    ui.route = prev;
+    ui.route = ui.history.pop();
   } else {
     ui.route = repository.getCurrentUser() ? "home" : "auth";
   }
@@ -179,12 +177,12 @@ function renderModalHtml() {
             <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
           </div>
           <div class="text-xs text-sage">
-            Enter the verified M-Pesa B2C transaction reference code before marking this payout completed.
+            Enter the verified M-Pesa B2C transaction receipt code from Safaricom before marking this payout completed.
           </div>
           <form id="form-admin-paid-wd" data-id="${escapeHtml(ui.modal.id)}" class="col">
             <div class="field">
-              <label for="b2c-receipt">M-Pesa B2C Receipt Code</label>
-              <input id="b2c-receipt" name="receipt" class="input" required minlength="5" value="SIM-B2C-${Math.floor(100000 + Math.random() * 899999)}" />
+              <label for="b2c-receipt">Verified M-Pesa B2C Receipt Code</label>
+              <input id="b2c-receipt" name="receipt" class="input" required minlength="5" placeholder="e.g. UCK8912XYZ" />
             </div>
             <button type="submit" class="btn btn-primary btn-full">Confirm Payout Completed</button>
           </form>
@@ -205,7 +203,9 @@ function renderApp() {
   const canInstall = Boolean(ui.deferredInstallPrompt) && !ui.isStandalone;
 
   let activeRoute = ui.route;
-  if (!user && activeRoute !== "admin") {
+  if (ui.recoveryMode) {
+    activeRoute = "auth";
+  } else if (!user && activeRoute !== "admin") {
     activeRoute = "auth";
   } else if (user && activeRoute === "auth") {
     activeRoute = "home";
@@ -214,7 +214,13 @@ function renderApp() {
   let contentHtml = "";
   switch (activeRoute) {
     case "auth":
-      contentHtml = renderAuthScreen({ authTab: ui.authTab, canInstall });
+      contentHtml = renderAuthScreen({
+        authTab: ui.authTab,
+        canInstall,
+        supabaseConfigured: state.supabaseConfigured,
+        emailNotice: ui.emailNotice,
+        recoveryMode: ui.recoveryMode
+      });
       break;
     case "home":
       contentHtml = renderHomeScreen({ state, user, canInstall, isStandalone: ui.isStandalone });
@@ -261,12 +267,7 @@ function renderApp() {
       contentHtml = renderSupportScreen({ state, user });
       break;
     case "verification":
-      contentHtml = renderVerificationScreen({
-        user,
-        demoOtp: ui.demoOtp,
-        otpSent: ui.otpSent,
-        otpVerified: ui.otpVerified
-      });
+      contentHtml = renderVerificationScreen({ user });
       break;
     case "security":
       contentHtml = renderSecurityScreen({ user });
@@ -287,14 +288,14 @@ function renderApp() {
             userSearch: ui.adminUserSearch,
             txSearch: ui.adminTxSearch
           })
-        : renderAdminLoginScreen({ adminCount: state.admins.length });
+        : renderAdminLoginScreen({ user, supabaseConfigured: state.supabaseConfigured });
       break;
     default:
       contentHtml = renderHomeScreen({ state, user, canInstall, isStandalone: ui.isStandalone });
       break;
   }
 
-  const showPrimaryNav = Boolean(user) && PRIMARY_ROUTES.has(activeRoute);
+  const showPrimaryNav = Boolean(user) && !ui.recoveryMode && PRIMARY_ROUTES.has(activeRoute);
 
   root.innerHTML = `
     <div class="app-layout">
@@ -310,7 +311,7 @@ function renderApp() {
           ${navItemsHtml(activeRoute, "rail")}
           <div style="margin-top:auto;" class="col">
             <button class="rail-item" data-action="nav" data-route="calculator"><span>◩</span><span>Calculator</span></button>
-            <button class="rail-item" data-action="nav" data-route="admin"><span>⛨</span><span>Admin Desk</span></button>
+            ${admin ? `<button class="rail-item" data-action="nav" data-route="admin"><span>⛨</span><span>Admin Desk</span></button>` : ""}
           </div>
         </aside>` : ""}
       <main class="main-viewport ${showPrimaryNav ? "" : "no-nav"}">
@@ -374,19 +375,15 @@ function attachGlobalEvents() {
           break;
         case "auth-tab":
           ui.authTab = target.dataset.tab;
-          renderApp();
-          break;
-        case "demo-login":
-          await repository.loginDemoMember();
-          ui.route = "home";
-          showToast("Signed in to Demo Member (Wanjiku Kamau).");
+          ui.emailNotice = "";
           renderApp();
           break;
         case "member-logout":
           await repository.logoutMember();
           ui.history = [];
+          ui.recoveryMode = false;
           ui.route = "auth";
-          showToast("Signed out of member account.");
+          showToast("Signed out safely.");
           renderApp();
           break;
         case "market-cat":
@@ -425,20 +422,6 @@ function attachGlobalEvents() {
           ui.txFilter = target.dataset.filter;
           renderApp();
           break;
-        case "sim-daraja-callback":
-          await repository.simulateDarajaCallback(target.dataset.id);
-          showToast("Daraja STK callback simulated. Ready for server verification.");
-          break;
-        case "verify-daraja-deposit": {
-          const actor = repository.getCurrentAdmin()?.email || "DARAJA_RECONCILER";
-          await repository.verifyDepositServerSide(target.dataset.id, actor);
-          showToast("Deposit verified server-side and wallet credited!");
-          break;
-        }
-        case "fail-daraja-deposit":
-          await repository.failMpesaDeposit(target.dataset.id, "Cancelled by user in Demo Daraja flow");
-          showToast("Deposit marked FAILED.");
-          break;
         case "copy-ref": {
           const link = `${window.location.origin}${window.location.pathname}?ref=${encodeURIComponent(target.dataset.code)}`;
           await navigator.clipboard?.writeText(link);
@@ -467,13 +450,6 @@ function attachGlobalEvents() {
           }
           break;
         }
-        case "send-demo-otp":
-          ui.demoOtp = String(Math.floor(100000 + Math.random() * 900000));
-          ui.otpSent = true;
-          ui.otpVerified = false;
-          renderApp();
-          showToast(`Demo OTP generated: ${ui.demoOtp}`);
-          break;
         case "install-pwa":
           await triggerPwaInstall();
           break;
@@ -490,23 +466,15 @@ function attachGlobalEvents() {
           ui.adminTab = target.dataset.tab;
           renderApp();
           break;
-        case "admin-logout":
-          await repository.logoutAdmin();
-          showToast("Admin session locked.");
-          renderApp();
-          break;
         case "admin-run-distribution": {
-          const admin = repository.getCurrentAdmin();
-          const msg = await repository.runVerifiedDistributionCycle(admin);
+          const msg = await repository.runVerifiedDistributionCycle();
           showToast(msg);
           break;
         }
-        case "admin-approve-wd": {
-          const admin = repository.getCurrentAdmin();
-          await repository.approveWithdrawal(admin, target.dataset.id);
+        case "admin-approve-wd":
+          await repository.approveWithdrawal(target.dataset.id);
           showToast("Withdrawal approved for B2C queue.");
           break;
-        }
         case "admin-open-reject-wd":
           ui.modal = { type: "reject-wd", id: target.dataset.id };
           renderApp();
@@ -515,16 +483,13 @@ function attachGlobalEvents() {
           ui.modal = { type: "paid-wd", id: target.dataset.id };
           renderApp();
           break;
-        case "admin-verify-user": {
-          const admin = repository.getCurrentAdmin();
-          await repository.adminVerifyUser(admin, target.dataset.id);
+        case "admin-verify-user":
+          await repository.adminVerifyUser(target.dataset.id);
           showToast("Member account verified.");
           break;
-        }
         case "admin-toggle-suspend": {
-          const admin = repository.getCurrentAdmin();
           const suspend = target.dataset.suspend === "1";
-          await repository.toggleUserSuspension(admin, target.dataset.id, suspend, suspend ? "Compliance hold" : "");
+          await repository.toggleUserSuspension(target.dataset.id, suspend, suspend ? "Compliance hold" : "");
           showToast(suspend ? "Member account suspended." : "Member account reactivated.");
           break;
         }
@@ -544,38 +509,49 @@ function attachGlobalEvents() {
 
     try {
       if (form.id === "form-login") {
-        await repository.loginUser(data.get("identifier"), data.get("password"));
+        await repository.loginUser(data.get("email"), data.get("password"));
+        ui.emailNotice = "";
         ui.route = "home";
         showToast("Welcome back to MACHINAX.");
         renderApp();
       } else if (form.id === "form-register") {
-        await repository.registerUser({
+        const result = await repository.registerUser({
           fullName: data.get("fullName"),
           phone: data.get("phone"),
           email: data.get("email"),
           password: data.get("password"),
           referralCode: data.get("referralCode")
         });
-        ui.route = "home";
-        showToast("Member account created!");
-        renderApp();
+        if (result.needsEmailConfirmation) {
+          ui.authTab = "login";
+          ui.emailNotice = `Verification link sent to ${data.get("email")}. Confirm your email, then sign in.`;
+          showToast("Confirmation email sent.");
+          renderApp();
+        } else {
+          ui.route = "home";
+          showToast("Member account created!");
+          renderApp();
+        }
       } else if (form.id === "form-recover") {
-        await repository.recoverPassword(data.get("email"), data.get("phone"), data.get("newPassword"));
+        await repository.recoverPassword(data.get("email"));
         ui.authTab = "login";
-        showToast("Password reset successful. Sign in with your new password.");
+        ui.emailNotice = `If an account exists for ${data.get("email")}, a password reset email has been sent.`;
+        showToast("Password reset email requested.");
+        renderApp();
+      } else if (form.id === "form-complete-recovery") {
+        await repository.completePasswordRecovery(data.get("newPassword"));
+        ui.recoveryMode = false;
+        ui.route = "home";
+        showToast("Password updated successfully.");
         renderApp();
       } else if (form.id === "form-confirm-purchase") {
-        const contract = await repository.purchaseMachine(user.id, form.dataset.machineId);
+        await repository.purchaseMachine(form.dataset.machineId);
         ui.route = "my-machines";
         ui.myMachinesTab = "active";
-        showToast(`Activated ${contract.machineName} (${contract.contractReference})`);
+        showToast("Machine contract activated!");
         renderApp();
-      } else if (form.id === "form-deposit") {
-        await repository.initiateMpesaDeposit(user.id, data.get("amount"), data.get("phone"));
-        showToast("STK Push sent (Demo). Trigger & verify callback below.");
       } else if (form.id === "form-withdraw") {
         await repository.requestWithdrawal(
-          user.id,
           data.get("amount"),
           data.get("phone"),
           data.get("idempotencyKey")
@@ -585,32 +561,22 @@ function attachGlobalEvents() {
       } else if (form.id === "form-update-mpesa") {
         await repository.updateMpesaNumber(user.id, data.get("mpesaPhone"));
         showToast("Registered M-Pesa number updated.");
-      } else if (form.id === "form-verify-otp") {
-        if (String(data.get("otp") || "").trim() !== ui.demoOtp) {
-          throw new Error("Incorrect Demo OTP code.");
-        }
-        ui.otpVerified = true;
-        showToast("Kenyan phone OTP confirmed. Submit ID reference below.");
-        renderApp();
       } else if (form.id === "form-verify-kyc") {
-        await repository.submitVerification(user.id, data.get("docRef"), ui.otpVerified);
-        showToast("Account verified!");
+        await repository.submitVerification(user.id, data.get("docRef"));
+        showToast("KYC reference submitted for compliance review.");
       } else if (form.id === "form-change-password") {
-        await repository.changePassword(user.id, data.get("currentPassword"), data.get("newPassword"));
+        await repository.changePassword(data.get("currentPassword"), data.get("newPassword"));
         form.reset();
         showToast("Password updated.");
       } else if (form.id === "form-support-ticket") {
         await repository.submitSupportTicket(user.id, data.get("subject"), data.get("category"), data.get("message"));
         form.reset();
         showToast("Support ticket submitted.");
-      } else if (form.id === "form-admin-claim") {
-        await repository.claimFirstAdminAccount(data.get("fullName"), data.get("email"), data.get("password"));
-        showToast("Super Admin seat claimed.");
       } else if (form.id === "form-admin-login") {
         await repository.loginAdmin(data.get("email"), data.get("password"));
         showToast("Signed in to Admin Console.");
       } else if (form.id === "form-admin-config") {
-        await repository.updatePlatformConfig(admin, {
+        await repository.updatePlatformConfig({
           minWithdrawalKes: Number(data.get("minWithdrawalKes")),
           maxPlatformDailyWithdrawalKes: Number(data.get("maxPlatformDailyWithdrawalKes")),
           withdrawalDayOne: String(data.get("withdrawalDayOne")).trim(),
@@ -621,22 +587,15 @@ function attachGlobalEvents() {
           referralBonusKes: Number(data.get("referralBonusKes"))
         });
         showToast("Platform configuration saved.");
-      } else if (form.id === "form-admin-create-role") {
-        await repository.createSecondaryAdmin(
-          admin,
-          data.get("fullName"),
-          data.get("email"),
-          data.get("role"),
-          data.get("password")
-        );
-        form.reset();
-        showToast("Secondary admin account created.");
+      } else if (form.id === "form-admin-assign-role") {
+        await repository.assignUserRole(data.get("targetUserId"), data.get("role"));
+        showToast("User role updated securely.");
       } else if (form.id === "form-admin-announcement") {
         await repository.publishAnnouncement(admin, data.get("title"), data.get("body"));
         form.reset();
         showToast("Announcement published.");
       } else if (form.dataset.form === "admin-machine") {
-        await repository.updateMachinePackage(admin, form.dataset.id, {
+        await repository.updateMachinePackage(form.dataset.id, {
           priceKes: Number(data.get("priceKes")),
           durationDays: Number(data.get("durationDays")),
           estimatedPayoutKes: Number(data.get("estimatedPayoutKes")),
@@ -645,15 +604,15 @@ function attachGlobalEvents() {
         });
         showToast("Machine package updated.");
       } else if (form.dataset.form === "admin-reply-ticket") {
-        await repository.replySupportTicket(admin, form.dataset.id, data.get("reply"), true);
+        await repository.replySupportTicket(form.dataset.id, data.get("reply"), true);
         showToast("Ticket replied and resolved.");
       } else if (form.id === "form-admin-reject-wd") {
-        await repository.rejectWithdrawal(admin, form.dataset.id, data.get("reason"));
+        await repository.rejectWithdrawal(form.dataset.id, data.get("reason"));
         ui.modal = null;
         showToast("Withdrawal rejected and refunded.");
         renderApp();
       } else if (form.id === "form-admin-paid-wd") {
-        await repository.markWithdrawalPaid(admin, form.dataset.id, data.get("receipt"));
+        await repository.markWithdrawalPaid(form.dataset.id, data.get("receipt"));
         ui.modal = null;
         showToast("Withdrawal marked PAID with B2C receipt.");
         renderApp();
@@ -747,6 +706,10 @@ async function registerServiceWorker() {
 
 async function bootstrap() {
   attachGlobalEvents();
+  repository.onPasswordRecovery(() => {
+    ui.recoveryMode = true;
+    renderApp();
+  });
   await repository.init();
   repository.subscribe(() => renderApp());
 

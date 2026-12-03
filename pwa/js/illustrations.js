@@ -133,12 +133,21 @@ export function machineArtHtml(machine, widthPx = 112, heightPx = 104, badgeOver
     </div>`;
 }
 
-export function demoBannerHtml(isDemoMode = true) {
-  if (!isDemoMode) return "";
+export function gatewayNoticeHtml(paymentGatewayConfigured = false) {
+  if (paymentGatewayConfigured) return "";
   return `
     <div class="demo-banner">
-      <span class="text-amber fw-bold">DEMO</span>
-      <span><strong>DEMO MODE</strong> • Simulated KSh ledger. Not real money or live M-Pesa deposits.</span>
+      <span class="text-amber fw-bold">M-PESA</span>
+      <span><strong>M-Pesa: NOT CONFIGURED</strong> • Deposits and payouts are disabled until server-side Safaricom Daraja credentials &amp; webhooks are configured.</span>
+    </div>`;
+}
+
+export function supabaseConfigNoticeHtml(supabaseConfigured = true) {
+  if (supabaseConfigured) return "";
+  return `
+    <div class="demo-banner">
+      <span class="text-amber fw-bold">SETUP</span>
+      <span><strong>Supabase Not Connected</strong> • Add your Project URL and Publishable Key to <span class="mono">pwa/config.json</span> and run <span class="mono">supabase/schema.sql</span>.</span>
     </div>`;
 }
 

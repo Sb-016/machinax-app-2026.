@@ -2,7 +2,7 @@
   "id": "machinax-pwa-ke",
   "name": "MACHINAX",
   "short_name": "MACHINAX",
-  "description": "Technology-powered machine marketplace and revenue-sharing platform for Kenyan users with M-Pesa Daraja architecture and Demo Mode.",
+  "description": "Technology-powered machine marketplace and revenue-sharing platform for Kenyan users.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

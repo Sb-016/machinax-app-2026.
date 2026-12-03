@@ -1,13 +1,14 @@
-const CACHE_VERSION = "machinax-pwa-v1";
+const CACHE_VERSION = "machinax-pwa-v2";
 const CORE_ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
+  "./config.json",
   "./styles.css",
   "./js/app.js",
   "./js/security.js",
   "./js/seed.js",
-  "./js/db.js",
+  "./js/supabase-client.js",
   "./js/repository.js",
   "./js/illustrations.js",
   "./js/screens-member.js",
@@ -64,6 +65,21 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  if (url.pathname.endsWith("/config.json")) {
+    event.respondWith(
+      fetch(request, { cache: "no-store" })
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_VERSION).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
 
   if (request.mode === "navigate") {
     event.respondWith(

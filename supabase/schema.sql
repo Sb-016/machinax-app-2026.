@@ -1,0 +1,989 @@
+-- MACHINAX PostgreSQL Schema, Triggers, Indexes, Atomic RPCs & Row Level Security (RLS)
+-- Run this entire script once in your Supabase Dashboard -> SQL Editor.
+
+create extension if not exists pgcrypto;
+
+-- 1. PROFILES (1:1 with auth.users)
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  member_id text unique not null,
+  full_name text not null,
+  phone_number text unique,
+  email text unique not null,
+  role text not null default 'member'
+    check (role in ('member', 'super_admin', 'finance_admin', 'operations_admin')),
+  verification_status text not null default 'UNVERIFIED'
+    check (verification_status in ('UNVERIFIED', 'PENDING_REVIEW', 'VERIFIED')),
+  kyc_document_ref text not null default '',
+  mpesa_number text not null default '',
+  referral_code text unique not null,
+  referred_by_code text,
+  is_suspended boolean not null default false,
+  suspension_reason text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_profiles_role on public.profiles(role);
+create index if not exists idx_profiles_referral_code on public.profiles(referral_code);
+create index if not exists idx_profiles_created_at on public.profiles(created_at desc);
+
+-- 2. WALLETS (Authoritative server-managed balances; members have SELECT-only access)
+create table if not exists public.wallets (
+  user_id uuid primary key references public.profiles(id) on delete cascade,
+  available_balance_kes numeric(14,2) not null default 0 check (available_balance_kes >= 0),
+  pending_balance_kes numeric(14,2) not null default 0 check (pending_balance_kes >= 0),
+  verified_deposits_kes numeric(14,2) not null default 0 check (verified_deposits_kes >= 0),
+  total_distributions_kes numeric(14,2) not null default 0 check (total_distributions_kes >= 0),
+  total_withdrawals_kes numeric(14,2) not null default 0 check (total_withdrawals_kes >= 0),
+  total_invested_kes numeric(14,2) not null default 0 check (total_invested_kes >= 0),
+  referral_bonus_earned_kes numeric(14,2) not null default 0 check (referral_bonus_earned_kes >= 0),
+  updated_at timestamptz not null default now()
+);
+
+-- 3. PLATFORM CONFIGURATION (Singleton row id = 1)
+create table if not exists public.platform_config (
+  id int primary key default 1 check (id = 1),
+  payment_gateway_configured boolean not null default false,
+  min_withdrawal_kes numeric(14,2) not null default 250,
+  max_platform_daily_withdrawal_kes numeric(14,2) not null default 350000,
+  withdrawal_day_one text not null default 'Tuesday',
+  withdrawal_day_two text not null default 'Friday',
+  marketing_budget_kes numeric(14,2) not null default 500000,
+  marketing_budget_spent_kes numeric(14,2) not null default 0,
+  referral_bonus_kes numeric(14,2) not null default 150,
+  verified_business_revenue_kes numeric(14,2) not null default 0,
+  operating_expenses_kes numeric(14,2) not null default 0,
+  updated_at timestamptz not null default now()
+);
+
+insert into public.platform_config (id, payment_gateway_configured)
+values (1, false)
+on conflict (id) do nothing;
+
+-- 4. MACHINE PACKAGES CATALOG (12 packages, KSh 200 to KSh 100,000)
+create table if not exists public.machines (
+  id text primary key,
+  code text unique not null,
+  name text not null,
+  category text not null check (category in ('STARTER', 'STANDARD', 'ADVANCED', 'PREMIUM', 'VIP', 'ENTERPRISE')),
+  purchase_price_kes numeric(14,2) not null check (purchase_price_kes > 0),
+  duration_days int not null check (duration_days between 1 and 60),
+  estimated_total_payout_kes numeric(14,2) not null,
+  projected_daily_distribution_kes numeric(14,2) not null,
+  description text not null,
+  revenue_source_summary text not null,
+  contract_terms text not null,
+  available_units int not null default 0 check (available_units >= 0),
+  total_sold_units int not null default 0 check (total_sold_units >= 0),
+  visual_type text not null,
+  tier_image_key text not null,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- 5. USER MACHINE CONTRACTS
+create table if not exists public.user_machines (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  machine_id text not null references public.machines(id),
+  machine_name text not null,
+  category text not null,
+  visual_type text not null,
+  purchase_price_kes numeric(14,2) not null,
+  duration_days int not null,
+  estimated_total_payout_kes numeric(14,2) not null,
+  projected_daily_distribution_kes numeric(14,2) not null,
+  actual_distributed_kes numeric(14,2) not null default 0,
+  days_paid int not null default 0,
+  contract_reference text unique not null,
+  is_completed boolean not null default false,
+  purchased_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+
+create index if not exists idx_user_machines_user on public.user_machines(user_id, purchased_at desc);
+
+-- 6. IMMUTABLE TRANSACTIONS LEDGER
+create table if not exists public.transactions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  type text not null,
+  amount_kes numeric(14,2) not null,
+  balance_after_kes numeric(14,2) not null,
+  status text not null,
+  reference_code text not null,
+  description text not null,
+  immutable_hash text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_transactions_user on public.transactions(user_id, created_at desc);
+
+-- 7. M-PESA DEPOSITS (Populated only by verified server webhook / Edge Function)
+create table if not exists public.deposits (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  mpesa_phone text not null,
+  amount_kes numeric(14,2) not null check (amount_kes > 0),
+  checkout_request_id text unique,
+  merchant_request_id text,
+  mpesa_receipt_number text unique,
+  status text not null default 'STK_PUSH_SENT',
+  failure_reason text not null default '',
+  created_at timestamptz not null default now(),
+  verified_at timestamptz,
+  verified_by uuid references public.profiles(id)
+);
+
+create index if not exists idx_deposits_user on public.deposits(user_id, created_at desc);
+
+-- 8. WITHDRAWALS
+create table if not exists public.withdrawals (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  mpesa_phone text not null,
+  amount_kes numeric(14,2) not null check (amount_kes > 0),
+  status text not null default 'PENDING_APPROVAL'
+    check (status in ('PENDING_APPROVAL', 'APPROVED', 'PAID', 'REJECTED')),
+  idempotency_key text unique not null,
+  scheduled_window text not null,
+  admin_note text not null default '',
+  rejection_reason text not null default '',
+  mpesa_b2c_receipt text not null default '',
+  requested_at timestamptz not null default now(),
+  processed_at timestamptz,
+  processed_by uuid references public.profiles(id)
+);
+
+create index if not exists idx_withdrawals_user on public.withdrawals(user_id, requested_at desc);
+create index if not exists idx_withdrawals_status on public.withdrawals(status, requested_at desc);
+
+-- 9. REFERRALS
+create table if not exists public.referrals (
+  id uuid primary key default gen_random_uuid(),
+  referrer_user_id uuid not null references public.profiles(id) on delete cascade,
+  referred_user_id uuid unique not null references public.profiles(id) on delete cascade,
+  referral_code text not null,
+  bonus_amount_kes numeric(14,2) not null default 0,
+  budget_source text not null default 'Approved Marketing Budget (Never Member Deposits)',
+  status text not null default 'REGISTERED',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_referrals_referrer on public.referrals(referrer_user_id, created_at desc);
+
+-- 10. NOTIFICATIONS
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  title text not null,
+  message text not null,
+  category text not null,
+  is_read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_notifications_user on public.notifications(user_id, created_at desc);
+
+-- 11. SUPPORT TICKETS
+create table if not exists public.support_tickets (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  subject text not null,
+  category text not null,
+  message text not null,
+  status text not null default 'OPEN' check (status in ('OPEN', 'IN_REVIEW', 'RESOLVED')),
+  admin_reply text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_support_user on public.support_tickets(user_id, created_at desc);
+
+-- 12. ANNOUNCEMENTS
+create table if not exists public.announcements (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  body text not null,
+  severity text not null default 'NOTICE',
+  is_active boolean not null default true,
+  created_by_name text not null,
+  created_at timestamptz not null default now()
+);
+
+-- 13. AUDIT LOGS (Admin read-only; written by server functions)
+create table if not exists public.audit_logs (
+  id uuid primary key default gen_random_uuid(),
+  actor_id uuid,
+  actor_role text not null,
+  action text not null,
+  target_entity text not null,
+  details text not null,
+  checksum text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_audit_logs_created on public.audit_logs(created_at desc);
+
+-- =====================================================================
+-- HELPER ROLE & INTEGRITY FUNCTIONS
+-- =====================================================================
+
+create or replace function public.current_user_role()
+returns text
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $$
+  select role from public.profiles where id = auth.uid();
+$$;
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $$
+  select coalesce(public.current_user_role() in ('super_admin', 'finance_admin', 'operations_admin'), false);
+$$;
+
+create or replace function public.is_finance_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $$
+  select coalesce(public.current_user_role() in ('super_admin', 'finance_admin'), false);
+$$;
+
+create or replace function public.is_operations_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $$
+  select coalesce(public.current_user_role() in ('super_admin', 'operations_admin'), false);
+$$;
+
+-- Prevent regular members from escalating their own role, verification_status, or suspension flags
+create or replace function public.guard_profile_sensitive_columns()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if auth.role() = 'service_role' or current_setting('app.bypass_profile_guard', true) = 'on' then
+    new.updated_at = now();
+    return new;
+  end if;
+
+  if not public.is_admin() then
+    new.role := old.role;
+    new.member_id := old.member_id;
+    new.email := old.email;
+    new.referral_code := old.referral_code;
+    new.referred_by_code := old.referred_by_code;
+    new.is_suspended := old.is_suspended;
+    new.suspension_reason := old.suspension_reason;
+
+    -- Members may only advance UNVERIFIED -> PENDING_REVIEW by supplying a KYC document reference
+    if new.verification_status is distinct from old.verification_status then
+      if not (old.verification_status = 'UNVERIFIED' and new.verification_status = 'PENDING_REVIEW' and length(trim(coalesce(new.kyc_document_ref, ''))) >= 4) then
+        new.verification_status := old.verification_status;
+      end if;
+    end if;
+  end if;
+
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_profile_sensitive on public.profiles;
+create trigger trg_guard_profile_sensitive
+  before update on public.profiles
+  for each row
+  execute function public.guard_profile_sensitive_columns();
+
+-- Auto-provision profile + zero-balance wallet on new Supabase Auth user signup
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_full_name text;
+  v_phone text;
+  v_ref_input text;
+  v_referrer_id uuid;
+  v_member_id text;
+  v_my_ref text;
+  v_prefix text;
+begin
+  v_full_name := coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), split_part(new.email, '@', 1));
+  v_phone := nullif(trim(coalesce(new.raw_user_meta_data->>'phone_number', '')), '');
+  v_ref_input := upper(nullif(trim(coalesce(new.raw_user_meta_data->>'referral_code', '')), ''));
+
+  v_member_id := 'MX-KE-' || to_char(now(), 'YY') || '-' || upper(substr(replace(new.id::text, '-', ''), 1, 6));
+  v_prefix := coalesce(nullif(regexp_replace(upper(v_full_name), '[^A-Z]', '', 'g'), ''), 'USER');
+  v_my_ref := 'MX-' || substr(v_prefix, 1, 4) || upper(substr(replace(new.id::text, '-', ''), 1, 4));
+
+  if v_ref_input is not null then
+    select id into v_referrer_id
+    from public.profiles
+    where upper(referral_code) = v_ref_input
+      and not is_suspended
+    limit 1;
+  end if;
+
+  insert into public.profiles (
+    id, member_id, full_name, phone_number, email, role,
+    verification_status, mpesa_number, referral_code, referred_by_code
+  )
+  values (
+    new.id,
+    v_member_id,
+    v_full_name,
+    v_phone,
+    lower(new.email),
+    'member',
+    'UNVERIFIED',
+    coalesce(v_phone, ''),
+    v_my_ref,
+    case when v_referrer_id is not null then v_ref_input else null end
+  );
+
+  -- Always start real user wallets at KSh 0.00 (no fake balances)
+  insert into public.wallets (user_id)
+  values (new.id);
+
+  if v_referrer_id is not null then
+    insert into public.referrals (referrer_user_id, referred_user_id, referral_code, bonus_amount_kes, status)
+    values (v_referrer_id, new.id, v_ref_input, 0, 'REGISTERED');
+  end if;
+
+  insert into public.notifications (user_id, title, message, category)
+  values (
+    new.id,
+    'Welcome to MACHINAX',
+    'Account ' || v_member_id || ' is active with a KSh 0.00 wallet balance. Live M-Pesa deposits require server Daraja configuration.',
+    'ONBOARDING'
+  );
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (
+    new.id,
+    'member',
+    'USER_REGISTERED',
+    new.id::text,
+    'Registered account ' || v_member_id,
+    encode(digest(new.id::text || '|USER_REGISTERED|' || v_member_id, 'sha256'), 'hex')
+  );
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row
+  execute function public.handle_new_user();
+
+-- =====================================================================
+-- ATOMIC SERVER-SIDE BUSINESS & ADMIN RPCS
+-- =====================================================================
+
+create or replace function public.purchase_machine(p_machine_id text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_profile public.profiles%rowtype;
+  v_wallet public.wallets%rowtype;
+  v_machine public.machines%rowtype;
+  v_contract_id uuid;
+  v_contract_ref text;
+  v_new_balance numeric(14,2);
+begin
+  if v_uid is null then raise exception 'Authentication required.'; end if;
+
+  select * into v_profile from public.profiles where id = v_uid;
+  if not found then raise exception 'Profile not found.'; end if;
+  if v_profile.is_suspended then raise exception 'Account is suspended.'; end if;
+
+  select * into v_machine from public.machines where id = p_machine_id for update;
+  if not found then raise exception 'Machine package not found.'; end if;
+  if not v_machine.is_active then raise exception 'Machine package is currently paused.'; end if;
+  if v_machine.available_units <= 0 then raise exception 'No available units left for this package.'; end if;
+
+  select * into v_wallet from public.wallets where user_id = v_uid for update;
+  if v_wallet.available_balance_kes < v_machine.purchase_price_kes then
+    raise exception 'Insufficient verified wallet balance. Available: KSh %, required: KSh %.',
+      v_wallet.available_balance_kes, v_machine.purchase_price_kes;
+  end if;
+
+  v_new_balance := v_wallet.available_balance_kes - v_machine.purchase_price_kes;
+
+  update public.wallets
+  set available_balance_kes = v_new_balance,
+      total_invested_kes = total_invested_kes + v_machine.purchase_price_kes,
+      updated_at = now()
+  where user_id = v_uid;
+
+  update public.machines
+  set available_units = available_units - 1,
+      total_sold_units = total_sold_units + 1
+  where id = v_machine.id;
+
+  v_contract_ref := 'CNT-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8));
+  insert into public.user_machines (
+    user_id, machine_id, machine_name, category, visual_type,
+    purchase_price_kes, duration_days, estimated_total_payout_kes,
+    projected_daily_distribution_kes, contract_reference
+  ) values (
+    v_uid, v_machine.id, v_machine.name, v_machine.category, v_machine.visual_type,
+    v_machine.purchase_price_kes, v_machine.duration_days, v_machine.estimated_total_payout_kes,
+    v_machine.projected_daily_distribution_kes, v_contract_ref
+  ) returning id into v_contract_id;
+
+  insert into public.transactions (
+    user_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
+  ) values (
+    v_uid, 'MACHINE_PURCHASE', v_machine.purchase_price_kes, v_new_balance, 'COMPLETED', v_contract_ref,
+    'Purchased ' || v_machine.name || ' (' || v_machine.duration_days || '-day revenue-share contract)',
+    encode(digest(v_uid::text || '|' || v_contract_ref || '|' || v_machine.purchase_price_kes::text, 'sha256'), 'hex')
+  );
+
+  insert into public.notifications (user_id, title, message, category)
+  values (
+    v_uid,
+    'Machine Contract Activated',
+    v_machine.name || ' (' || v_contract_ref || ') activated for ' || v_machine.duration_days || ' days.',
+    'MACHINE'
+  );
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (
+    v_uid, v_profile.role, 'MACHINE_PURCHASED', v_contract_id::text,
+    'Purchased ' || v_machine.code || ' (' || v_contract_ref || ')',
+    encode(digest(v_contract_id::text || '|MACHINE_PURCHASED', 'sha256'), 'hex')
+  );
+
+  return v_contract_id;
+end;
+$$;
+
+create or replace function public.request_withdrawal(
+  p_amount numeric,
+  p_phone text,
+  p_idempotency_key text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_cfg public.platform_config%rowtype;
+  v_profile public.profiles%rowtype;
+  v_wallet public.wallets%rowtype;
+  v_used_today numeric(14,2);
+  v_wd_id uuid;
+  v_new_balance numeric(14,2);
+begin
+  if v_uid is null then raise exception 'Authentication required.'; end if;
+
+  select * into v_cfg from public.platform_config where id = 1;
+  if not v_cfg.payment_gateway_configured then
+    raise exception 'Withdrawals are disabled until Safaricom Daraja payment gateway is configured on the server.';
+  end if;
+
+  select * into v_profile from public.profiles where id = v_uid;
+  if v_profile.is_suspended then raise exception 'Account is suspended.'; end if;
+  if v_profile.verification_status <> 'VERIFIED' then
+    raise exception 'Complete KYC verification before requesting a withdrawal.';
+  end if;
+  if trim(p_phone) <> v_profile.mpesa_number then
+    raise exception 'Withdrawals can only be sent to your registered M-Pesa number.';
+  end if;
+  if p_amount < v_cfg.min_withdrawal_kes then
+    raise exception 'Minimum withdrawal is KSh %.', v_cfg.min_withdrawal_kes;
+  end if;
+
+  if exists (select 1 from public.withdrawals where idempotency_key = p_idempotency_key) then
+    raise exception 'Duplicate withdrawal request blocked.';
+  end if;
+  if exists (select 1 from public.withdrawals where user_id = v_uid and status in ('PENDING_APPROVAL', 'APPROVED')) then
+    raise exception 'You already have an active withdrawal request pending processing.';
+  end if;
+
+  select coalesce(sum(amount_kes), 0) into v_used_today
+  from public.withdrawals
+  where requested_at >= date_trunc('day', now()) and status <> 'REJECTED';
+
+  if v_used_today + p_amount > v_cfg.max_platform_daily_withdrawal_kes then
+    raise exception 'Platform daily withdrawal cap reached for today.';
+  end if;
+
+  select * into v_wallet from public.wallets where user_id = v_uid for update;
+  if v_wallet.available_balance_kes < p_amount then
+    raise exception 'Insufficient available balance.';
+  end if;
+
+  v_new_balance := v_wallet.available_balance_kes - p_amount;
+  update public.wallets
+  set available_balance_kes = v_new_balance,
+      pending_balance_kes = pending_balance_kes + p_amount,
+      updated_at = now()
+  where user_id = v_uid;
+
+  insert into public.withdrawals (
+    user_id, mpesa_phone, amount_kes, status, idempotency_key, scheduled_window
+  ) values (
+    v_uid, trim(p_phone), p_amount, 'PENDING_APPROVAL', p_idempotency_key,
+    v_cfg.withdrawal_day_one || ' & ' || v_cfg.withdrawal_day_two || ' Payout Window'
+  ) returning id into v_wd_id;
+
+  insert into public.transactions (
+    user_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
+  ) values (
+    v_uid, 'WITHDRAWAL_REQUEST', p_amount, v_new_balance, 'PENDING', v_wd_id::text,
+    'Withdrawal queued for ' || v_cfg.withdrawal_day_one || '/' || v_cfg.withdrawal_day_two || ' review',
+    encode(digest(v_wd_id::text || '|WITHDRAWAL_REQUEST|' || p_amount::text, 'sha256'), 'hex')
+  );
+
+  return v_wd_id;
+end;
+$$;
+
+create or replace function public.admin_approve_withdrawal(p_wd_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_wd public.withdrawals%rowtype;
+begin
+  if not public.is_finance_admin() then raise exception 'Finance or Super Admin role required.'; end if;
+  select * into v_wd from public.withdrawals where id = p_wd_id for update;
+  if not found or v_wd.status <> 'PENDING_APPROVAL' then
+    raise exception 'Only pending withdrawal requests can be approved.';
+  end if;
+
+  update public.withdrawals
+  set status = 'APPROVED',
+      admin_note = 'Approved for M-Pesa B2C disbursement',
+      processed_at = now(),
+      processed_by = v_uid
+  where id = p_wd_id;
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (v_uid, public.current_user_role(), 'WITHDRAWAL_APPROVED', p_wd_id::text, 'Approved withdrawal ' || p_wd_id::text, encode(digest(p_wd_id::text || '|APPROVED', 'sha256'), 'hex'));
+end;
+$$;
+
+create or replace function public.admin_reject_withdrawal(p_wd_id uuid, p_reason text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_wd public.withdrawals%rowtype;
+  v_new_bal numeric(14,2);
+begin
+  if not public.is_finance_admin() then raise exception 'Finance or Super Admin role required.'; end if;
+  if length(trim(coalesce(p_reason, ''))) < 4 then raise exception 'Provide a rejection reason (min 4 chars).'; end if;
+
+  select * into v_wd from public.withdrawals where id = p_wd_id for update;
+  if not found or v_wd.status in ('PAID', 'REJECTED') then
+    raise exception 'Cannot reject finalized withdrawal.';
+  end if;
+
+  update public.wallets
+  set available_balance_kes = available_balance_kes + v_wd.amount_kes,
+      pending_balance_kes = greatest(0, pending_balance_kes - v_wd.amount_kes),
+      updated_at = now()
+  where user_id = v_wd.user_id
+  returning available_balance_kes into v_new_bal;
+
+  update public.withdrawals
+  set status = 'REJECTED',
+      rejection_reason = trim(p_reason),
+      processed_at = now(),
+      processed_by = v_uid
+  where id = p_wd_id;
+
+  insert into public.transactions (
+    user_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
+  ) values (
+    v_wd.user_id, 'WITHDRAWAL_REFUND', v_wd.amount_kes, v_new_bal, 'COMPLETED', p_wd_id::text,
+    'Withdrawal rejected (' || trim(p_reason) || ') — funds returned',
+    encode(digest(p_wd_id::text || '|REFUND', 'sha256'), 'hex')
+  );
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (v_uid, public.current_user_role(), 'WITHDRAWAL_REJECTED', p_wd_id::text, trim(p_reason), encode(digest(p_wd_id::text || '|REJECTED', 'sha256'), 'hex'));
+end;
+$$;
+
+create or replace function public.admin_mark_withdrawal_paid(p_wd_id uuid, p_receipt text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_cfg public.platform_config%rowtype;
+  v_wd public.withdrawals%rowtype;
+  v_bal numeric(14,2);
+begin
+  if not public.is_finance_admin() then raise exception 'Finance or Super Admin role required.'; end if;
+  select * into v_cfg from public.platform_config where id = 1;
+  if not v_cfg.payment_gateway_configured then
+    raise exception 'Cannot mark B2C payout paid while payment gateway is unconfigured.';
+  end if;
+  if length(trim(coalesce(p_receipt, ''))) < 5 then raise exception 'Valid B2C receipt required.'; end if;
+
+  select * into v_wd from public.withdrawals where id = p_wd_id for update;
+  if not found or v_wd.status <> 'APPROVED' then
+    raise exception 'Only APPROVED withdrawals can be marked PAID.';
+  end if;
+
+  update public.wallets
+  set pending_balance_kes = greatest(0, pending_balance_kes - v_wd.amount_kes),
+      total_withdrawals_kes = total_withdrawals_kes + v_wd.amount_kes,
+      updated_at = now()
+  where user_id = v_wd.user_id
+  returning available_balance_kes into v_bal;
+
+  update public.withdrawals
+  set status = 'PAID',
+      mpesa_b2c_receipt = upper(trim(p_receipt)),
+      processed_at = now(),
+      processed_by = v_uid
+  where id = p_wd_id;
+
+  insert into public.transactions (
+    user_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
+  ) values (
+    v_wd.user_id, 'WITHDRAWAL_PAID', v_wd.amount_kes, v_bal, 'COMPLETED', upper(trim(p_receipt)),
+    'Verified M-Pesa B2C payout completed',
+    encode(digest(p_wd_id::text || '|PAID|' || upper(trim(p_receipt)), 'sha256'), 'hex')
+  );
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (v_uid, public.current_user_role(), 'WITHDRAWAL_PAID', p_wd_id::text, 'B2C ' || upper(trim(p_receipt)), encode(digest(p_wd_id::text || '|PAID', 'sha256'), 'hex'));
+end;
+$$;
+
+create or replace function public.admin_run_distribution_cycle()
+returns text
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_cfg public.platform_config%rowtype;
+  v_net_available numeric(14,2);
+  v_total_cycle numeric(14,2) := 0;
+  v_count int := 0;
+  v_sum numeric(14,2) := 0;
+  v_share numeric(14,2);
+  v_new_bal numeric(14,2);
+  rec record;
+begin
+  if not public.is_finance_admin() then raise exception 'Finance or Super Admin role required.'; end if;
+  select * into v_cfg from public.platform_config where id = 1 for update;
+  v_net_available := v_cfg.verified_business_revenue_kes - v_cfg.operating_expenses_kes;
+
+  select coalesce(sum(least(projected_daily_distribution_kes, greatest(0, estimated_total_payout_kes - actual_distributed_kes))), 0)
+  into v_total_cycle
+  from public.user_machines
+  where not is_completed;
+
+  if v_total_cycle <= 0 then
+    raise exception 'No active machine contracts require distribution.';
+  end if;
+  if v_net_available < v_total_cycle then
+    raise exception 'Insufficient verified net revenue (KSh %) to cover cycle (KSh %).', v_net_available, v_total_cycle;
+  end if;
+
+  for rec in
+    select um.*, p.is_suspended
+    from public.user_machines um
+    join public.profiles p on p.id = um.user_id
+    where not um.is_completed and not p.is_suspended
+    for update of um
+  loop
+    v_share := least(rec.projected_daily_distribution_kes, greatest(0, rec.estimated_total_payout_kes - rec.actual_distributed_kes));
+    update public.user_machines
+    set days_paid = days_paid + 1,
+        actual_distributed_kes = actual_distributed_kes + v_share,
+        is_completed = (days_paid + 1 >= duration_days),
+        completed_at = case when (days_paid + 1 >= duration_days) then now() else null end
+    where id = rec.id;
+
+    update public.wallets
+    set available_balance_kes = available_balance_kes + v_share,
+        total_distributions_kes = total_distributions_kes + v_share,
+        updated_at = now()
+    where user_id = rec.user_id
+    returning available_balance_kes into v_new_bal;
+
+    insert into public.transactions (
+      user_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
+    ) values (
+      rec.user_id, 'REVENUE_DISTRIBUTION', v_share, v_new_bal, 'VERIFIED',
+      'DIST-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
+      'Verified distribution (' || rec.machine_name || ' • Day ' || (rec.days_paid + 1) || '/' || rec.duration_days || ')',
+      encode(digest(rec.id::text || '|' || (rec.days_paid + 1)::text || '|' || v_share::text, 'sha256'), 'hex')
+    );
+
+    v_count := v_count + 1;
+    v_sum := v_sum + v_share;
+  end loop;
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (v_uid, public.current_user_role(), 'REVENUE_CYCLE_DISTRIBUTED', 'user_machines', 'Distributed KSh ' || v_sum || ' across ' || v_count || ' contracts', encode(digest(v_sum::text || '|' || now()::text, 'sha256'), 'hex'));
+
+  return 'Distributed KSh ' || v_sum || ' across ' || v_count || ' active contracts.';
+end;
+$$;
+
+create or replace function public.admin_set_user_role(p_target_user_id uuid, p_new_role text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if public.current_user_role() <> 'super_admin' then
+    raise exception 'Only Super Admin can assign admin roles.';
+  end if;
+  if p_new_role not in ('member', 'super_admin', 'finance_admin', 'operations_admin') then
+    raise exception 'Invalid role specified.';
+  end if;
+
+  perform set_config('app.bypass_profile_guard', 'on', true);
+  update public.profiles set role = p_new_role where id = p_target_user_id;
+  if not found then raise exception 'Target user not found.'; end if;
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (v_uid, 'super_admin', 'USER_ROLE_ASSIGNED', p_target_user_id::text, 'Assigned role ' || p_new_role, encode(digest(p_target_user_id::text || '|' || p_new_role, 'sha256'), 'hex'));
+end;
+$$;
+
+-- =====================================================================
+-- ROW LEVEL SECURITY (RLS) POLICIES
+-- =====================================================================
+
+alter table public.profiles enable row level security;
+alter table public.wallets enable row level security;
+alter table public.platform_config enable row level security;
+alter table public.machines enable row level security;
+alter table public.user_machines enable row level security;
+alter table public.transactions enable row level security;
+alter table public.deposits enable row level security;
+alter table public.withdrawals enable row level security;
+alter table public.referrals enable row level security;
+alter table public.notifications enable row level security;
+alter table public.support_tickets enable row level security;
+alter table public.announcements enable row level security;
+alter table public.audit_logs enable row level security;
+
+-- Profiles
+drop policy if exists "profiles_select_own_or_admin" on public.profiles;
+create policy "profiles_select_own_or_admin" on public.profiles
+  for select using (auth.uid() = id or public.is_admin());
+
+drop policy if exists "profiles_update_own_or_admin" on public.profiles;
+create policy "profiles_update_own_or_admin" on public.profiles
+  for update using (auth.uid() = id or public.is_admin())
+  with check (auth.uid() = id or public.is_admin());
+
+-- Wallets (READ ONLY for owners & admins; never directly editable from browser)
+drop policy if exists "wallets_select_own_or_admin" on public.wallets;
+create policy "wallets_select_own_or_admin" on public.wallets
+  for select using (auth.uid() = user_id or public.is_admin());
+
+-- Platform Config
+drop policy if exists "platform_config_select_all" on public.platform_config;
+create policy "platform_config_select_all" on public.platform_config
+  for select using (true);
+
+drop policy if exists "platform_config_admin_update" on public.platform_config;
+create policy "platform_config_admin_update" on public.platform_config
+  for update using (public.is_finance_admin())
+  with check (public.is_finance_admin());
+
+-- Machines catalog
+drop policy if exists "machines_select_all" on public.machines;
+create policy "machines_select_all" on public.machines
+  for select using (true);
+
+drop policy if exists "machines_admin_write" on public.machines;
+create policy "machines_admin_write" on public.machines
+  for all using (public.is_operations_admin())
+  with check (public.is_operations_admin());
+
+-- User Machines
+drop policy if exists "user_machines_select_own_or_admin" on public.user_machines;
+create policy "user_machines_select_own_or_admin" on public.user_machines
+  for select using (auth.uid() = user_id or public.is_admin());
+
+-- Transactions
+drop policy if exists "transactions_select_own_or_admin" on public.transactions;
+create policy "transactions_select_own_or_admin" on public.transactions
+  for select using (auth.uid() = user_id or public.is_admin());
+
+-- Deposits
+drop policy if exists "deposits_select_own_or_admin" on public.deposits;
+create policy "deposits_select_own_or_admin" on public.deposits
+  for select using (auth.uid() = user_id or public.is_admin());
+
+-- Withdrawals
+drop policy if exists "withdrawals_select_own_or_admin" on public.withdrawals;
+create policy "withdrawals_select_own_or_admin" on public.withdrawals
+  for select using (auth.uid() = user_id or public.is_admin());
+
+-- Referrals
+drop policy if exists "referrals_select_own_or_admin" on public.referrals;
+create policy "referrals_select_own_or_admin" on public.referrals
+  for select using (auth.uid() = referrer_user_id or auth.uid() = referred_user_id or public.is_admin());
+
+-- Notifications
+drop policy if exists "notifications_select_own_or_admin" on public.notifications;
+create policy "notifications_select_own_or_admin" on public.notifications
+  for select using (auth.uid() = user_id or public.is_admin());
+
+drop policy if exists "notifications_update_own" on public.notifications;
+create policy "notifications_update_own" on public.notifications
+  for update using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- Support Tickets
+drop policy if exists "support_select_own_or_admin" on public.support_tickets;
+create policy "support_select_own_or_admin" on public.support_tickets
+  for select using (auth.uid() = user_id or public.is_admin());
+
+drop policy if exists "support_insert_own" on public.support_tickets;
+create policy "support_insert_own" on public.support_tickets
+  for insert with check (auth.uid() = user_id);
+
+drop policy if exists "support_admin_update" on public.support_tickets;
+create policy "support_admin_update" on public.support_tickets
+  for update using (public.is_admin())
+  with check (public.is_admin());
+
+-- Announcements
+drop policy if exists "announcements_select_authenticated" on public.announcements;
+create policy "announcements_select_authenticated" on public.announcements
+  for select using (auth.role() = 'authenticated' or public.is_admin());
+
+drop policy if exists "announcements_admin_write" on public.announcements;
+create policy "announcements_admin_write" on public.announcements
+  for all using (public.is_admin())
+  with check (public.is_admin());
+
+-- Audit Logs (Strict Admin read-only)
+drop policy if exists "audit_logs_admin_select" on public.audit_logs;
+create policy "audit_logs_admin_select" on public.audit_logs
+  for select using (public.is_admin());
+
+-- =====================================================================
+-- SEED MACHINE CATALOG (No Demo Users, No Fake Balances)
+-- =====================================================================
+
+insert into public.machines (
+  id, code, name, category, purchase_price_kes, duration_days,
+  estimated_total_payout_kes, projected_daily_distribution_kes,
+  description, revenue_source_summary, contract_terms,
+  available_units, total_sold_units, visual_type, tier_image_key, is_active
+) values
+  ('MCH_01', 'MX-ST-200', 'Solar Micro-Charger Node', 'STARTER', 200, 12, 300, 25,
+   'Compact 40W solar phone & lantern charging telemetry node deployed at peri-urban Kenyan boda-boda stages.',
+   'Pay-per-charge kiosk micro-fees collected via till & telemetry logs.',
+   '12-day revenue-sharing agreement. Illustrative payout includes KSh 200 capital allocation plus KSh 100 projected surplus subject to verified stage revenue.',
+   120, 0, 'SOLAR_MICRO_CHARGER', 'starter', true),
+  ('MCH_02', 'MX-ST-500', 'Kiosk POS Telemetry Unit', 'STARTER', 500, 12, 720, 60,
+   'Smart merchant inventory and M-Pesa receipt terminal leased to neighborhood dukas in Nairobi and Kisumu.',
+   'Daily merchant SaaS & transaction telemetry service fees.',
+   '12-day cycle. Capital KSh 500 + illustrative surplus KSh 220 contingent on verified merchant SaaS collections.',
+   85, 0, 'POS_TELEMETRY_UNIT', 'starter', true),
+  ('MCH_03', 'MX-SD-1500', 'Edge Wi-Fi Hotspot Pod', 'STANDARD', 1500, 14, 2100, 150,
+   'High-efficiency fiber-backed community Wi-Fi router delivering affordable KSh 10 daily bundles across estates.',
+   'Prepaid hotspot voucher sales settled daily into operations treasury.',
+   '14-day revenue-share term. Illustrative KSh 1,500 capital + KSh 600 projected surplus backed by voucher revenue.',
+   60, 0, 'EDGE_WIFI_POD', 'starter', true),
+  ('MCH_04', 'MX-SD-3500', 'Smart Water Dispensing Meter', 'STANDARD', 3500, 16, 4960, 310,
+   'Automated UV-purified water ATM meter providing M-Pesa pay-as-you-fetch clean water in high-density wards.',
+   'Per-liter clean water dispensing revenue verified via flow sensors.',
+   '16-day operational share. KSh 3,500 capital + KSh 1,460 illustrative surplus based on metered water sales.',
+   42, 0, 'SMART_WATER_METER', 'starter', true),
+  ('MCH_05', 'MX-AD-7500', 'Agri-Cold Milk Chiller Node', 'ADVANCED', 7500, 18, 10800, 600,
+   'Solar-assisted dairy cooling unit preserving morning milk harvests for cooperative farmers in Kiambu and Eldoret.',
+   'Per-liter cooperative chilling service fee & spoilage reduction contract.',
+   '18-day revenue-share schedule. KSh 7,500 capital + KSh 3,300 illustrative surplus tied to dairy throughput.',
+   28, 0, 'AGRI_MILK_CHILLER', 'industrial', true),
+  ('MCH_06', 'MX-AD-15000', 'Boda EV Battery Swap Bay', 'ADVANCED', 15000, 20, 22000, 1100,
+   'Dual-slot lithium battery fast-swap cabinet serving electric boda-boda riders on high-traffic Nairobi corridors.',
+   'Rider battery swap fees reconciled against grid & solar energy costs.',
+   '20-day contract. KSh 15,000 capital + KSh 7,000 illustrative surplus dependent on verified daily swaps.',
+   18, 0, 'EV_BATTERY_SWAP', 'industrial', true),
+  ('MCH_07', 'MX-PR-25000', 'Automated Grain Milling Hub', 'PREMIUM', 25000, 22, 36300, 1650,
+   'IoT-monitored commercial posho & flour milling assembly serving regional agro-processors in Nakuru.',
+   'Kilogram milling toll fees audited by IoT load-cell counters.',
+   '22-day cycle. KSh 25,000 capital + KSh 11,300 illustrative surplus subject to mill throughput.',
+   14, 0, 'GRAIN_MILLING_HUB', 'industrial', true),
+  ('MCH_08', 'MX-PR-40000', 'Solar Cold-Chain Storage Pod', 'PREMIUM', 40000, 24, 58800, 2450,
+   'Off-grid walk-in produce refrigeration unit serving horticultural exporters in Naivasha and Meru.',
+   'Crate storage lease revenue from verified agribusiness off-takers.',
+   '24-day contract. KSh 40,000 capital + KSh 18,800 illustrative surplus backed by cold-room leases.',
+   10, 0, 'SOLAR_COLD_STORAGE', 'industrial', true),
+  ('MCH_09', 'MX-VP-60000', '5G Micro-Relay Telecom Rack', 'VIP', 60000, 26, 88400, 3400,
+   'Rooftop carrier-neutral micro-cell backhaul node leasing bandwidth capacity in dense commercial districts.',
+   'Monthly & daily wholesale carrier backhaul SLA payments.',
+   '26-day VIP share. KSh 60,000 capital + KSh 28,400 illustrative surplus tied to uptime SLAs.',
+   6, 0, 'TELECOM_MICRO_RELAY', 'enterprise', true),
+  ('MCH_10', 'MX-VP-75000', 'Commercial CNC Fabrication Unit', 'VIP', 75000, 28, 112000, 4000,
+   'Precision multi-axis industrial router producing furniture & metal components for Nairobi Industrial Area SMEs.',
+   'B2B fabrication job-hour billing & enterprise production contracts.',
+   '28-day agreement. KSh 75,000 capital + KSh 37,000 illustrative surplus contingent on job utilization.',
+   5, 0, 'CNC_FABRICATION_UNIT', 'enterprise', true),
+  ('MCH_11', 'MX-EN-90000', 'Bio-Gas Micro-Grid Plant', 'ENTERPRISE', 90000, 30, 135000, 4500,
+   'Clean anaerobic agricultural waste-to-power generator supplying captive electricity to rural tea & flower farms.',
+   'Power Purchase Agreement (PPA) kWh billing & bio-fertilizer sales.',
+   '30-day enterprise cycle. KSh 90,000 capital + KSh 45,000 illustrative surplus backed by farm PPAs.',
+   3, 0, 'BIOGAS_MICRO_GRID', 'enterprise', true),
+  ('MCH_12', 'MX-EN-100000', 'Industrial Edge Data Vault', 'ENTERPRISE', 100000, 30, 150000, 5000,
+   'Liquid-cooled modular compute & encrypted backup cluster hosted in Tier-III Kenyan data center racks.',
+   'Enterprise colocation, GPU inference & sovereign backup contracts.',
+   '30-day flagship share. KSh 100,000 capital + KSh 50,000 illustrative surplus subject to verified rack revenue.',
+   2, 0, 'INDUSTRIAL_DATA_VAULT', 'enterprise', true)
+on conflict (id) do nothing;
+
+-- =====================================================================
+-- ASSIGNING YOUR FIRST SUPER ADMIN (RUN AFTER REGISTERING YOUR OWN ACCOUNT)
+-- Replace the email below with your real registered MACHINAX email:
+--   update public.profiles set role = 'super_admin' where email = 'you@example.com';
+-- =====================================================================

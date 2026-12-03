@@ -8,15 +8,22 @@ import {
 } from "./security.js";
 import {
   capitalBarHtml,
-  demoBannerHtml,
+  gatewayNoticeHtml,
   kvRowHtml,
   machineArtHtml,
   pillHtml,
+  supabaseConfigNoticeHtml,
   tierImageForKey,
   transactionCardHtml
 } from "./illustrations.js";
 
-export function renderAuthScreen({ authTab = "login", canInstall = false }) {
+export function renderAuthScreen({
+  authTab = "login",
+  canInstall = false,
+  supabaseConfigured = false,
+  emailNotice = "",
+  recoveryMode = false
+}) {
   return `
     <div class="hero-backdrop"></div>
     <div class="auth-container">
@@ -31,90 +38,105 @@ export function renderAuthScreen({ authTab = "login", canInstall = false }) {
         <button class="btn btn-ghost btn-sm" data-action="nav" data-route="admin">Admin</button>
       </div>
 
-      ${demoBannerHtml(true)}
+      ${supabaseConfigNoticeHtml(supabaseConfigured)}
+
+      ${emailNotice ? `
+        <div class="card highlighted text-sm">
+          <div class="fw-bold text-neon">Check Your Email</div>
+          <div class="text-xs text-sage" style="margin-top:4px;">${escapeHtml(emailNotice)}</div>
+        </div>` : ""}
 
       ${canInstall ? `
         <div class="install-banner">
           <div>
             <div class="fw-bold text-sm">Install MACHINAX App</div>
-            <div class="text-xs text-sage">Add to your Android home screen for fullscreen offline access.</div>
+            <div class="text-xs text-sage">Add to your Android home screen for fullscreen access.</div>
           </div>
           <button class="btn btn-primary btn-sm" data-action="install-pwa">Install</button>
         </div>` : ""}
 
-      <div class="card highlighted col">
-        <div class="tabs">
-          <button class="tab-btn ${authTab === "login" ? "active" : ""}" data-action="auth-tab" data-tab="login">Sign In</button>
-          <button class="tab-btn ${authTab === "register" ? "active" : ""}" data-action="auth-tab" data-tab="register">Register</button>
-          <button class="tab-btn ${authTab === "recover" ? "active" : ""}" data-action="auth-tab" data-tab="recover">Recover</button>
+      ${recoveryMode ? `
+        <div class="card highlighted col">
+          <div class="fw-bold">Set New Password</div>
+          <div class="text-xs text-sage">Enter a strong new password for your MACHINAX account.</div>
+          <form id="form-complete-recovery" class="col" style="margin-top:6px;">
+            <div class="field">
+              <label for="rec-new-pwd">New Password (min 8 characters)</label>
+              <input id="rec-new-pwd" name="newPassword" type="password" class="input" required minlength="8" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Save New Password</button>
+          </form>
         </div>
+      ` : `
+        <div class="card highlighted col">
+          <div class="tabs">
+            <button class="tab-btn ${authTab === "login" ? "active" : ""}" data-action="auth-tab" data-tab="login">Sign In</button>
+            <button class="tab-btn ${authTab === "register" ? "active" : ""}" data-action="auth-tab" data-tab="register">Register</button>
+            <button class="tab-btn ${authTab === "recover" ? "active" : ""}" data-action="auth-tab" data-tab="recover">Recover</button>
+          </div>
 
-        ${authTab === "login" ? `
-          <form id="form-login" class="col" style="margin-top:8px;">
-            <div class="fw-bold">Member Sign In</div>
-            <div class="field">
-              <label for="login-id">Email or Kenyan Phone (+254 / 07XX)</label>
-              <input id="login-id" name="identifier" class="input" required placeholder="wanjiku@machinax.co.ke or 0712345678" />
-            </div>
-            <div class="field">
-              <label for="login-pwd">Password</label>
-              <input id="login-pwd" name="password" type="password" class="input" required placeholder="Enter your password" />
-            </div>
-            <button type="submit" class="btn btn-primary btn-full">Sign In to MACHINAX</button>
-          </form>
-          <button class="btn btn-outline btn-full" data-action="demo-login">
-            Demo Mode: One-Tap Sign In (Wanjiku Kamau)
-          </button>
-        ` : ""}
+          ${authTab === "login" ? `
+            <form id="form-login" class="col" style="margin-top:8px;">
+              <div class="fw-bold">Member Sign In</div>
+              <div class="field">
+                <label for="login-email">Registered Email Address</label>
+                <input id="login-email" name="email" type="email" class="input" required placeholder="you@example.co.ke" />
+              </div>
+              <div class="field">
+                <label for="login-pwd">Password</label>
+                <input id="login-pwd" name="password" type="password" class="input" required placeholder="Enter your password" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-full" ${supabaseConfigured ? "" : "disabled"}>
+                Sign In to MACHINAX
+              </button>
+            </form>
+          ` : ""}
 
-        ${authTab === "register" ? `
-          <form id="form-register" class="col" style="margin-top:8px;">
-            <div class="fw-bold">Create Member Account</div>
-            <div class="text-xs text-sage">Generates a unique Member ID (MX-KE-...) and personal referral code.</div>
-            <div class="field">
-              <label for="reg-name">Full Legal Name</label>
-              <input id="reg-name" name="fullName" class="input" required minlength="3" placeholder="e.g. Wanjiku Kamau" />
-            </div>
-            <div class="field">
-              <label for="reg-phone">Kenyan Phone (07XX or +2547XX)</label>
-              <input id="reg-phone" name="phone" class="input" required placeholder="0712345678" />
-            </div>
-            <div class="field">
-              <label for="reg-email">Email Address</label>
-              <input id="reg-email" name="email" type="email" class="input" required placeholder="you@example.co.ke" />
-            </div>
-            <div class="field">
-              <label for="reg-pwd">Password (min 8 characters)</label>
-              <input id="reg-pwd" name="password" type="password" class="input" required minlength="8" placeholder="At least 8 characters" />
-            </div>
-            <div class="field">
-              <label for="reg-ref">Referral Code (Optional, e.g. MX-WANJ882)</label>
-              <input id="reg-ref" name="referralCode" class="input" placeholder="Optional referral code" />
-            </div>
-            <button type="submit" class="btn btn-primary btn-full">Create Member Account</button>
-          </form>
-        ` : ""}
+          ${authTab === "register" ? `
+            <form id="form-register" class="col" style="margin-top:8px;">
+              <div class="fw-bold">Create Member Account</div>
+              <div class="text-xs text-sage">Creates an isolated member profile and KSh 0.00 server wallet.</div>
+              <div class="field">
+                <label for="reg-name">Full Legal Name</label>
+                <input id="reg-name" name="fullName" class="input" required minlength="3" placeholder="e.g. Amina Hassan" />
+              </div>
+              <div class="field">
+                <label for="reg-phone">Kenyan Phone (07XX or +2547XX)</label>
+                <input id="reg-phone" name="phone" class="input" required placeholder="0712345678" />
+              </div>
+              <div class="field">
+                <label for="reg-email">Email Address</label>
+                <input id="reg-email" name="email" type="email" class="input" required placeholder="you@example.co.ke" />
+              </div>
+              <div class="field">
+                <label for="reg-pwd">Password (min 8 characters)</label>
+                <input id="reg-pwd" name="password" type="password" class="input" required minlength="8" placeholder="At least 8 characters" />
+              </div>
+              <div class="field">
+                <label for="reg-ref">Referral Code (Optional)</label>
+                <input id="reg-ref" name="referralCode" class="input" placeholder="Optional referral code" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-full" ${supabaseConfigured ? "" : "disabled"}>
+                Create Member Account
+              </button>
+            </form>
+          ` : ""}
 
-        ${authTab === "recover" ? `
-          <form id="form-recover" class="col" style="margin-top:8px;">
-            <div class="fw-bold">Password Recovery</div>
-            <div class="text-xs text-sage">Verify your registered email and Kenyan phone number to reset your password.</div>
-            <div class="field">
-              <label for="rec-email">Registered Email</label>
-              <input id="rec-email" name="email" type="email" class="input" required />
-            </div>
-            <div class="field">
-              <label for="rec-phone">Registered Kenyan Phone</label>
-              <input id="rec-phone" name="phone" class="input" required />
-            </div>
-            <div class="field">
-              <label for="rec-pwd">New Password (min 8 chars)</label>
-              <input id="rec-pwd" name="newPassword" type="password" class="input" required minlength="8" />
-            </div>
-            <button type="submit" class="btn btn-primary btn-full">Reset Password</button>
-          </form>
-        ` : ""}
-      </div>
+          ${authTab === "recover" ? `
+            <form id="form-recover" class="col" style="margin-top:8px;">
+              <div class="fw-bold">Password Recovery</div>
+              <div class="text-xs text-sage">We will email you a secure password reset link via Supabase Auth.</div>
+              <div class="field">
+                <label for="rec-email">Registered Email</label>
+                <input id="rec-email" name="email" type="email" class="input" required placeholder="you@example.co.ke" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-full" ${supabaseConfigured ? "" : "disabled"}>
+                Send Password Reset Email
+              </button>
+            </form>
+          ` : ""}
+        </div>
+      `}
 
       <div class="text-xs text-sage">
         Revenue-sharing projections are illustrative only and not guaranteed returns. Actual distributions depend strictly on verified business revenue and formal contracts.
@@ -142,7 +164,7 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
           <h1 class="display-title">Jambo, ${escapeHtml(user.fullName.split(" ")[0])}</h1>
           <div class="row" style="margin-top:4px;">
             <span class="mono text-xs text-neon">${escapeHtml(user.memberId)}</span>
-            ${pillHtml(user.verificationStatus === "VERIFIED" ? "VERIFIED" : "VERIFY ID", user.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
+            ${pillHtml(user.verificationStatus, user.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
           </div>
         </div>
         <button class="icon-btn" data-action="nav" data-route="notifications" aria-label="Notifications">
@@ -151,13 +173,13 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
         </button>
       </div>
 
-      ${demoBannerHtml(cfg.isDemoMode)}
+      ${gatewayNoticeHtml(cfg.paymentGatewayConfigured)}
 
       ${!isStandalone ? `
         <div class="install-banner">
           <div>
             <div class="fw-bold text-sm">Install MACHINAX on Android Chrome</div>
-            <div class="text-xs text-sage">${canInstall ? "Tap Install for fullscreen app icon & offline access." : "Open Chrome menu (⋮) → Add to Home screen / Install app."}</div>
+            <div class="text-xs text-sage">${canInstall ? "Tap Install for fullscreen app icon." : "Open Chrome menu (⋮) → Add to Home screen / Install app."}</div>
           </div>
           ${canInstall
             ? `<button class="btn btn-primary btn-sm" data-action="install-pwa">Install App</button>`
@@ -167,8 +189,8 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
       <div class="hero-card">
         <div class="hero-card-bg">
           <div class="row-between">
-            <span class="mono text-xs text-sage">SIMULATED WALLET BALANCE</span>
-            ${pillHtml("DEMO LEDGER", "amber")}
+            <span class="mono text-xs text-sage">AVAILABLE WALLET BALANCE</span>
+            ${pillHtml(cfg.paymentGatewayConfigured ? "LIVE LEDGER" : "GATEWAY PENDING", cfg.paymentGatewayConfigured ? "emerald" : "amber")}
           </div>
           <div class="display-amount">${escapeHtml(formatKes(user.availableBalanceKes))}</div>
           ${user.pendingBalanceKes > 0
@@ -183,11 +205,11 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
 
       <div class="grid-2">
         <div class="card clickable" data-action="nav" data-route="transactions">
-          <div class="row-between text-xs text-sage"><span>Verified Distributions</span><span class="mono">DEMO</span></div>
+          <div class="row-between text-xs text-sage"><span>Verified Distributions</span><span class="mono">TOTAL</span></div>
           <div class="display-title text-neon" style="margin-top:6px;">${escapeHtml(formatKesCompact(user.totalDistributionsKes))}</div>
         </div>
         <div class="card clickable" data-action="nav" data-route="my-machines">
-          <div class="row-between text-xs text-sage"><span>Active Machines</span><span class="mono">LIVE</span></div>
+          <div class="row-between text-xs text-sage"><span>Active Machines</span><span class="mono">UNITS</span></div>
           <div class="display-title" style="margin-top:6px;">${activeMachines.length}</div>
         </div>
         <div class="card clickable" data-action="nav" data-route="my-machines">
@@ -202,8 +224,8 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
 
       ${user.verificationStatus !== "VERIFIED" ? `
         <div class="card highlighted clickable" data-action="nav" data-route="verification">
-          <div class="fw-bold text-amber">Complete Account Verification</div>
-          <div class="text-xs text-sage" style="margin-top:4px;">Verify your Kenyan phone and ID reference to unlock simulated withdrawal testing.</div>
+          <div class="fw-bold text-amber">${user.verificationStatus === "PENDING_REVIEW" ? "KYC Verification Pending Review" : "Complete Account Verification"}</div>
+          <div class="text-xs text-sage" style="margin-top:4px;">Submit your Kenyan National ID or Passport reference for compliance review.</div>
         </div>` : ""}
 
       ${activeAnns.length > 0 ? `
@@ -215,7 +237,7 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
       <div class="card clickable" data-action="nav" data-route="machines">
         <div class="row-between">
           <div>
-            <div class="fw-bold">12 Machine Packages Available</div>
+            <div class="fw-bold">${state.machines.length} Machine Packages Available</div>
             <div class="text-xs text-sage">KSh 200 Starter to KSh 100,000 Enterprise • 12–30 days</div>
           </div>
           <span class="text-neon fw-bold">Browse →</span>
@@ -229,7 +251,7 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
 
       <div class="col">
         ${userTx.length === 0
-          ? `<div class="card text-sm text-sage">No transactions yet. Explore Machines or initiate a Demo M-Pesa deposit in Wallet.</div>`
+          ? `<div class="card text-sm text-sage">No transactions recorded yet for your account.</div>`
           : userTx.slice(0, 5).map(transactionCardHtml).join("")}
       </div>
     </div>
@@ -319,7 +341,7 @@ export function renderMachineDetailScreen({ state, machineId }) {
       </div>
     </div>
     <div class="page-container">
-      ${demoBannerHtml(true)}
+      ${gatewayNoticeHtml(state.platformConfig.paymentGatewayConfigured)}
       <div class="machine-art" style="width:100%;height:200px;">
         <img src="${tierImageForKey(m.tierImageKey)}" alt="${escapeHtml(m.name)}" />
         ${machineArtHtml(m, 300, 200, `${m.code} • ${m.category}`).match(/<svg[\s\S]*<\/svg>/)?.[0] || ""}
@@ -378,38 +400,38 @@ export function renderPurchaseConfirmScreen({ state, user, machineId }) {
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">Confirm Machine Purchase</div>
-          <div class="topbar-sub">Demo Mode Contract Activation</div>
+          <div class="topbar-sub">Server-Verified Contract Activation</div>
         </div>
       </div>
     </div>
     <div class="page-container">
-      ${demoBannerHtml(true)}
+      ${gatewayNoticeHtml(state.platformConfig.paymentGatewayConfigured)}
       <div class="hero-card">
         <div class="hero-card-bg col">
           <div class="mono text-xs text-neon">CONTRACT SUMMARY</div>
           <div class="display-title">${escapeHtml(m.name)}</div>
           <div class="text-xs text-sage">${escapeHtml(m.code)} • ${m.durationDays}-day revenue-share term</div>
           ${kvRowHtml("Member ID", user.memberId)}
-          ${kvRowHtml("Purchase Capital (Demo)", formatKes(m.purchasePriceKes))}
-          ${kvRowHtml("Current Wallet Balance", formatKes(user.availableBalanceKes))}
+          ${kvRowHtml("Purchase Capital", formatKes(m.purchasePriceKes))}
+          ${kvRowHtml("Available Wallet Balance", formatKes(user.availableBalanceKes))}
           ${kvRowHtml("Balance After Purchase", hasFunds ? formatKes(remaining) : "Insufficient Funds", hasFunds ? "text-neon" : "text-coral")}
         </div>
       </div>
 
       ${!hasFunds ? `
         <div class="card col">
-          <div class="fw-bold text-coral">Insufficient Simulated Wallet Balance</div>
+          <div class="fw-bold text-coral">Insufficient Verified Wallet Balance</div>
           <div class="text-xs text-sage">
-            You need ${escapeHtml(formatKes(m.purchasePriceKes - user.availableBalanceKes))} more in your simulated wallet to activate this machine.
+            You need ${escapeHtml(formatKes(m.purchasePriceKes - user.availableBalanceKes))} more in your verified wallet to activate this contract.
           </div>
-          <button class="btn btn-outline btn-full" data-action="nav" data-route="deposit">Go to M-Pesa Demo Deposit</button>
+          <button class="btn btn-outline btn-full" data-action="nav" data-route="wallet">Open Wallet</button>
         </div>` : ""}
 
       <form id="form-confirm-purchase" data-machine-id="${escapeHtml(m.id)}" class="col">
         <label class="card row" style="cursor:pointer;">
           <input type="checkbox" name="acceptDisclosure" required style="width:20px;height:20px;accent-color:#00FF7F;" />
           <span class="text-xs">
-            I understand this is Demo Mode using simulated KSh balances, and that revenue-sharing distributions are non-guaranteed projections dependent on verified machine revenue.
+            I understand that projected revenue-sharing distributions are illustrative only, not guaranteed returns, and depend on verified machine operating revenue.
           </span>
         </label>
         <button type="submit" class="btn btn-primary btn-full" ${hasFunds ? "" : "disabled"}>
@@ -433,7 +455,6 @@ export function renderCalculatorScreen({ state, calcPrice, calcPayout, calcDays 
       </div>
     </div>
     <div class="page-container">
-      ${demoBannerHtml(true)}
       <div class="text-xs text-sage">Select Machine Preset</div>
       <div class="chips-scroll">
         ${state.machines.map((m) => `
@@ -501,7 +522,6 @@ export function renderMyMachinesScreen({ state, user, tab = "active" }) {
         <h1 class="display-title">My Machines</h1>
         <div class="text-xs text-sage">Active &amp; completed hardware revenue-share contracts</div>
       </div>
-      ${demoBannerHtml(true)}
       <div class="hero-card">
         <div class="hero-card-bg row-between">
           <div>
@@ -524,7 +544,7 @@ export function renderMyMachinesScreen({ state, user, tab = "active" }) {
         ${shown.length === 0 ? `
           <div class="card col">
             <div class="fw-bold">${tab === "active" ? "No active machine contracts yet." : "No completed contracts yet."}</div>
-            <div class="text-xs text-sage">Explore the MACHINAX Marketplace starting from KSh 200 (Demo Mode).</div>
+            <div class="text-xs text-sage">Explore the MACHINAX Marketplace starting from KSh 200.</div>
             <button class="btn btn-primary btn-full" data-action="nav" data-route="machines">Browse Marketplace</button>
           </div>` : shown.map((c) => {
             const remaining = Math.max(0, c.durationDays - c.daysPaid);
