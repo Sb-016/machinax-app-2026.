@@ -90,7 +90,7 @@ test("pwa/config.json uses empty placeholders and never leaks real or secret key
   );
 });
 
-test("supabase/schema.sql defines all tables, RLS policies, and zero demo users", () => {
+test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL blocks, and zero demo users", () => {
   const sql = fs.readFileSync(path.join(repoRoot, "supabase", "schema.sql"), "utf8");
   for (const tbl of [
     "public.profiles",
@@ -112,6 +112,35 @@ test("supabase/schema.sql defines all tables, RLS policies, and zero demo users"
   }
   assert.ok(!sql.includes("Wanjiku Kamau"));
   assert.ok(sql.includes("payment_gateway_configured boolean not null default false"));
+  assert.ok(!sql.includes("$$"), "Use explicit $sql$/$fn$ dollar-quote delimiters instead of $$");
+
+  const fnRegex = /create\s+or\s+replace\s+function\s+(public\.\w+)\s*\([\s\S]*?\)\s*returns[\s\S]*?language\s+(sql|plpgsql)[\s\S]*?as\s+(\$(?:sql|fn)\$)([\s\S]*?)\3\s*;/gi;
+  const fns = [...sql.matchAll(fnRegex)];
+  assert.equal(fns.length, 13, "Expected all 13 database functions to match balanced $sql$/$fn$ delimiters");
+
+  let totalRaiseCount = 0;
+  for (const [, fnName, lang, delim, body] of fns) {
+    assert.equal(delim, lang === "sql" ? "$sql$" : "$fn$", `${fnName} delimiter mismatch`);
+    const cleaned = body.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''");
+    const raisesInFn = (cleaned.match(/\braise\s+exception\b/gi) || []).length;
+    totalRaiseCount += raisesInFn;
+    if (lang === "plpgsql") {
+      const begins = (cleaned.match(/\bbegin\b/gi) || []).length;
+      const cases = (cleaned.match(/\bcase\b/gi) || []).length;
+      const endIfs = (cleaned.match(/\bend\s+if\b/gi) || []).length;
+      const endLoops = (cleaned.match(/\bend\s+loop\b/gi) || []).length;
+      const endsPlain = (cleaned.match(/\bend\b/gi) || []).length - endIfs - endLoops;
+      const ifsOnly = (cleaned.match(/\bif\b/gi) || []).length - endIfs;
+      const loopsOnly = (cleaned.match(/\bloop\b/gi) || []).length - endLoops;
+      assert.equal(begins + cases, endsPlain, `${fnName} BEGIN/CASE/END mismatch`);
+      assert.equal(ifsOnly, endIfs, `${fnName} IF/END IF mismatch`);
+      assert.equal(loopsOnly, endLoops, `${fnName} LOOP/END LOOP mismatch`);
+    } else {
+      assert.equal(raisesInFn, 0, `SQL function ${fnName} must not contain RAISE`);
+    }
+  }
+  const allRaisesInFile = (sql.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''").match(/\braise\b/gi) || []).length;
+  assert.equal(totalRaiseCount, allRaisesInFile, "Every RAISE statement must live inside a valid PL/pgSQL function block");
 });
 
 test("zero demo sign-in, fake balances, or visitor admin claim remain in UI and M-Pesa shows NOT CONFIGURED", () => {

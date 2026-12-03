@@ -236,9 +236,9 @@ language sql
 stable
 security definer
 set search_path = public, extensions
-as $$
+as $sql$
   select role from public.profiles where id = auth.uid();
-$$;
+$sql$;
 
 create or replace function public.is_admin()
 returns boolean
@@ -246,9 +246,9 @@ language sql
 stable
 security definer
 set search_path = public, extensions
-as $$
+as $sql$
   select coalesce(public.current_user_role() in ('super_admin', 'finance_admin', 'operations_admin'), false);
-$$;
+$sql$;
 
 create or replace function public.is_finance_admin()
 returns boolean
@@ -256,9 +256,9 @@ language sql
 stable
 security definer
 set search_path = public, extensions
-as $$
+as $sql$
   select coalesce(public.current_user_role() in ('super_admin', 'finance_admin'), false);
-$$;
+$sql$;
 
 create or replace function public.is_operations_admin()
 returns boolean
@@ -266,9 +266,9 @@ language sql
 stable
 security definer
 set search_path = public, extensions
-as $$
+as $sql$
   select coalesce(public.current_user_role() in ('super_admin', 'operations_admin'), false);
-$$;
+$sql$;
 
 -- Prevent regular members from escalating their own role, verification_status, or suspension flags
 create or replace function public.guard_profile_sensitive_columns()
@@ -276,7 +276,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 begin
   if auth.role() = 'service_role' or current_setting('app.bypass_profile_guard', true) = 'on' then
     new.updated_at = now();
@@ -303,7 +303,7 @@ begin
   new.updated_at = now();
   return new;
 end;
-$$;
+$fn$;
 
 drop trigger if exists trg_guard_profile_sensitive on public.profiles;
 create trigger trg_guard_profile_sensitive
@@ -317,7 +317,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 declare
   v_full_name text;
   v_phone text;
@@ -389,7 +389,7 @@ begin
 
   return new;
 end;
-$$;
+$fn$;
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
@@ -406,7 +406,7 @@ returns uuid
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 declare
   v_uid uuid := auth.uid();
   v_profile public.profiles%rowtype;
@@ -416,16 +416,28 @@ declare
   v_contract_ref text;
   v_new_balance numeric(14,2);
 begin
-  if v_uid is null then raise exception 'Authentication required.'; end if;
+  if v_uid is null then
+    raise exception 'Authentication required.';
+  end if;
 
   select * into v_profile from public.profiles where id = v_uid;
-  if not found then raise exception 'Profile not found.'; end if;
-  if v_profile.is_suspended then raise exception 'Account is suspended.'; end if;
+  if not found then
+    raise exception 'Profile not found.';
+  end if;
+  if v_profile.is_suspended then
+    raise exception 'Account is suspended.';
+  end if;
 
   select * into v_machine from public.machines where id = p_machine_id for update;
-  if not found then raise exception 'Machine package not found.'; end if;
-  if not v_machine.is_active then raise exception 'Machine package is currently paused.'; end if;
-  if v_machine.available_units <= 0 then raise exception 'No available units left for this package.'; end if;
+  if not found then
+    raise exception 'Machine package not found.';
+  end if;
+  if not v_machine.is_active then
+    raise exception 'Machine package is currently paused.';
+  end if;
+  if v_machine.available_units <= 0 then
+    raise exception 'No available units left for this package.';
+  end if;
 
   select * into v_wallet from public.wallets where user_id = v_uid for update;
   if v_wallet.available_balance_kes < v_machine.purchase_price_kes then
@@ -482,7 +494,7 @@ begin
 
   return v_contract_id;
 end;
-$$;
+$fn$;
 
 create or replace function public.request_withdrawal(
   p_amount numeric,
@@ -493,7 +505,7 @@ returns uuid
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 declare
   v_uid uuid := auth.uid();
   v_cfg public.platform_config%rowtype;
@@ -503,7 +515,9 @@ declare
   v_wd_id uuid;
   v_new_balance numeric(14,2);
 begin
-  if v_uid is null then raise exception 'Authentication required.'; end if;
+  if v_uid is null then
+    raise exception 'Authentication required.';
+  end if;
 
   select * into v_cfg from public.platform_config where id = 1;
   if not v_cfg.payment_gateway_configured then
@@ -511,7 +525,9 @@ begin
   end if;
 
   select * into v_profile from public.profiles where id = v_uid;
-  if v_profile.is_suspended then raise exception 'Account is suspended.'; end if;
+  if v_profile.is_suspended then
+    raise exception 'Account is suspended.';
+  end if;
   if v_profile.verification_status <> 'VERIFIED' then
     raise exception 'Complete KYC verification before requesting a withdrawal.';
   end if;
@@ -566,19 +582,21 @@ begin
 
   return v_wd_id;
 end;
-$$;
+$fn$;
 
 create or replace function public.admin_approve_withdrawal(p_wd_id uuid)
 returns void
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 declare
   v_uid uuid := auth.uid();
   v_wd public.withdrawals%rowtype;
 begin
-  if not public.is_finance_admin() then raise exception 'Finance or Super Admin role required.'; end if;
+  if not public.is_finance_admin() then
+    raise exception 'Finance or Super Admin role required.';
+  end if;
   select * into v_wd from public.withdrawals where id = p_wd_id for update;
   if not found or v_wd.status <> 'PENDING_APPROVAL' then
     raise exception 'Only pending withdrawal requests can be approved.';
@@ -594,21 +612,25 @@ begin
   insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
   values (v_uid, public.current_user_role(), 'WITHDRAWAL_APPROVED', p_wd_id::text, 'Approved withdrawal ' || p_wd_id::text, encode(digest(p_wd_id::text || '|APPROVED', 'sha256'), 'hex'));
 end;
-$$;
+$fn$;
 
 create or replace function public.admin_reject_withdrawal(p_wd_id uuid, p_reason text)
 returns void
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 declare
   v_uid uuid := auth.uid();
   v_wd public.withdrawals%rowtype;
   v_new_bal numeric(14,2);
 begin
-  if not public.is_finance_admin() then raise exception 'Finance or Super Admin role required.'; end if;
-  if length(trim(coalesce(p_reason, ''))) < 4 then raise exception 'Provide a rejection reason (min 4 chars).'; end if;
+  if not public.is_finance_admin() then
+    raise exception 'Finance or Super Admin role required.';
+  end if;
+  if length(trim(coalesce(p_reason, ''))) < 4 then
+    raise exception 'Provide a rejection reason (min 4 chars).';
+  end if;
 
   select * into v_wd from public.withdrawals where id = p_wd_id for update;
   if not found or v_wd.status in ('PAID', 'REJECTED') then
@@ -640,26 +662,30 @@ begin
   insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
   values (v_uid, public.current_user_role(), 'WITHDRAWAL_REJECTED', p_wd_id::text, trim(p_reason), encode(digest(p_wd_id::text || '|REJECTED', 'sha256'), 'hex'));
 end;
-$$;
+$fn$;
 
 create or replace function public.admin_mark_withdrawal_paid(p_wd_id uuid, p_receipt text)
 returns void
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 declare
   v_uid uuid := auth.uid();
   v_cfg public.platform_config%rowtype;
   v_wd public.withdrawals%rowtype;
   v_bal numeric(14,2);
 begin
-  if not public.is_finance_admin() then raise exception 'Finance or Super Admin role required.'; end if;
+  if not public.is_finance_admin() then
+    raise exception 'Finance or Super Admin role required.';
+  end if;
   select * into v_cfg from public.platform_config where id = 1;
   if not v_cfg.payment_gateway_configured then
     raise exception 'Cannot mark B2C payout paid while payment gateway is unconfigured.';
   end if;
-  if length(trim(coalesce(p_receipt, ''))) < 5 then raise exception 'Valid B2C receipt required.'; end if;
+  if length(trim(coalesce(p_receipt, ''))) < 5 then
+    raise exception 'Valid B2C receipt required.';
+  end if;
 
   select * into v_wd from public.withdrawals where id = p_wd_id for update;
   if not found or v_wd.status <> 'APPROVED' then
@@ -691,14 +717,14 @@ begin
   insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
   values (v_uid, public.current_user_role(), 'WITHDRAWAL_PAID', p_wd_id::text, 'B2C ' || upper(trim(p_receipt)), encode(digest(p_wd_id::text || '|PAID', 'sha256'), 'hex'));
 end;
-$$;
+$fn$;
 
 create or replace function public.admin_run_distribution_cycle()
 returns text
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 declare
   v_uid uuid := auth.uid();
   v_cfg public.platform_config%rowtype;
@@ -710,7 +736,9 @@ declare
   v_new_bal numeric(14,2);
   rec record;
 begin
-  if not public.is_finance_admin() then raise exception 'Finance or Super Admin role required.'; end if;
+  if not public.is_finance_admin() then
+    raise exception 'Finance or Super Admin role required.';
+  end if;
   select * into v_cfg from public.platform_config where id = 1 for update;
   v_net_available := v_cfg.verified_business_revenue_kes - v_cfg.operating_expenses_kes;
 
@@ -766,14 +794,14 @@ begin
 
   return 'Distributed KSh ' || v_sum || ' across ' || v_count || ' active contracts.';
 end;
-$$;
+$fn$;
 
 create or replace function public.admin_set_user_role(p_target_user_id uuid, p_new_role text)
 returns void
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 declare
   v_uid uuid := auth.uid();
 begin
@@ -786,12 +814,14 @@ begin
 
   perform set_config('app.bypass_profile_guard', 'on', true);
   update public.profiles set role = p_new_role where id = p_target_user_id;
-  if not found then raise exception 'Target user not found.'; end if;
+  if not found then
+    raise exception 'Target user not found.';
+  end if;
 
   insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
   values (v_uid, 'super_admin', 'USER_ROLE_ASSIGNED', p_target_user_id::text, 'Assigned role ' || p_new_role, encode(digest(p_target_user_id::text || '|' || p_new_role, 'sha256'), 'hex'));
 end;
-$$;
+$fn$;
 
 -- =====================================================================
 -- ROW LEVEL SECURITY (RLS) POLICIES
