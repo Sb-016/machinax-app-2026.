@@ -1,0 +1,571 @@
+import { MACHINE_CATEGORIES } from "./seed.js";
+import {
+  calculateEarningsBreakdown,
+  escapeHtml,
+  formatDateOnly,
+  formatKes,
+  formatKesCompact
+} from "./security.js";
+import {
+  capitalBarHtml,
+  demoBannerHtml,
+  kvRowHtml,
+  machineArtHtml,
+  pillHtml,
+  tierImageForKey,
+  transactionCardHtml
+} from "./illustrations.js";
+
+export function renderAuthScreen({ authTab = "login", canInstall = false }) {
+  return `
+    <div class="hero-backdrop"></div>
+    <div class="auth-container">
+      <div class="row-between">
+        <div class="row">
+          <img src="./icons/icon-96.png" alt="MACHINAX logo" style="width:44px;height:44px;border-radius:12px;border:1px solid rgba(0,255,127,0.5);" />
+          <div>
+            <div class="display-title">MACHINAX</div>
+            <div class="text-xs text-neon">Kenya Machine Revenue Platform • PWA</div>
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-action="nav" data-route="admin">Admin</button>
+      </div>
+
+      ${demoBannerHtml(true)}
+
+      ${canInstall ? `
+        <div class="install-banner">
+          <div>
+            <div class="fw-bold text-sm">Install MACHINAX App</div>
+            <div class="text-xs text-sage">Add to your Android home screen for fullscreen offline access.</div>
+          </div>
+          <button class="btn btn-primary btn-sm" data-action="install-pwa">Install</button>
+        </div>` : ""}
+
+      <div class="card highlighted col">
+        <div class="tabs">
+          <button class="tab-btn ${authTab === "login" ? "active" : ""}" data-action="auth-tab" data-tab="login">Sign In</button>
+          <button class="tab-btn ${authTab === "register" ? "active" : ""}" data-action="auth-tab" data-tab="register">Register</button>
+          <button class="tab-btn ${authTab === "recover" ? "active" : ""}" data-action="auth-tab" data-tab="recover">Recover</button>
+        </div>
+
+        ${authTab === "login" ? `
+          <form id="form-login" class="col" style="margin-top:8px;">
+            <div class="fw-bold">Member Sign In</div>
+            <div class="field">
+              <label for="login-id">Email or Kenyan Phone (+254 / 07XX)</label>
+              <input id="login-id" name="identifier" class="input" required placeholder="wanjiku@machinax.co.ke or 0712345678" />
+            </div>
+            <div class="field">
+              <label for="login-pwd">Password</label>
+              <input id="login-pwd" name="password" type="password" class="input" required placeholder="Enter your password" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Sign In to MACHINAX</button>
+          </form>
+          <button class="btn btn-outline btn-full" data-action="demo-login">
+            Demo Mode: One-Tap Sign In (Wanjiku Kamau)
+          </button>
+        ` : ""}
+
+        ${authTab === "register" ? `
+          <form id="form-register" class="col" style="margin-top:8px;">
+            <div class="fw-bold">Create Member Account</div>
+            <div class="text-xs text-sage">Generates a unique Member ID (MX-KE-...) and personal referral code.</div>
+            <div class="field">
+              <label for="reg-name">Full Legal Name</label>
+              <input id="reg-name" name="fullName" class="input" required minlength="3" placeholder="e.g. Wanjiku Kamau" />
+            </div>
+            <div class="field">
+              <label for="reg-phone">Kenyan Phone (07XX or +2547XX)</label>
+              <input id="reg-phone" name="phone" class="input" required placeholder="0712345678" />
+            </div>
+            <div class="field">
+              <label for="reg-email">Email Address</label>
+              <input id="reg-email" name="email" type="email" class="input" required placeholder="you@example.co.ke" />
+            </div>
+            <div class="field">
+              <label for="reg-pwd">Password (min 8 characters)</label>
+              <input id="reg-pwd" name="password" type="password" class="input" required minlength="8" placeholder="At least 8 characters" />
+            </div>
+            <div class="field">
+              <label for="reg-ref">Referral Code (Optional, e.g. MX-WANJ882)</label>
+              <input id="reg-ref" name="referralCode" class="input" placeholder="Optional referral code" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Create Member Account</button>
+          </form>
+        ` : ""}
+
+        ${authTab === "recover" ? `
+          <form id="form-recover" class="col" style="margin-top:8px;">
+            <div class="fw-bold">Password Recovery</div>
+            <div class="text-xs text-sage">Verify your registered email and Kenyan phone number to reset your password.</div>
+            <div class="field">
+              <label for="rec-email">Registered Email</label>
+              <input id="rec-email" name="email" type="email" class="input" required />
+            </div>
+            <div class="field">
+              <label for="rec-phone">Registered Kenyan Phone</label>
+              <input id="rec-phone" name="phone" class="input" required />
+            </div>
+            <div class="field">
+              <label for="rec-pwd">New Password (min 8 chars)</label>
+              <input id="rec-pwd" name="newPassword" type="password" class="input" required minlength="8" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Reset Password</button>
+          </form>
+        ` : ""}
+      </div>
+
+      <div class="text-xs text-sage">
+        Revenue-sharing projections are illustrative only and not guaranteed returns. Actual distributions depend strictly on verified business revenue and formal contracts.
+      </div>
+    </div>
+  `;
+}
+
+export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
+  const cfg = state.platformConfig;
+  const userMachines = state.userMachines.filter((m) => m.userId === user.id);
+  const activeMachines = userMachines.filter((m) => !m.isCompleted);
+  const userTx = state.transactions.filter((t) => t.userId === user.id);
+  const dayAgo = Date.now() - 86400000;
+  const todaysDistributions = userTx
+    .filter((t) => t.type === "REVENUE_DISTRIBUTION" && t.createdAt >= dayAgo)
+    .reduce((s, t) => s + t.amountKes, 0);
+  const unreadNotifs = state.notifications.filter((n) => n.userId === user.id && !n.isRead).length;
+  const activeAnns = state.announcements.filter((a) => a.isActive);
+
+  return `
+    <div class="page-container">
+      <div class="row-between">
+        <div>
+          <h1 class="display-title">Jambo, ${escapeHtml(user.fullName.split(" ")[0])}</h1>
+          <div class="row" style="margin-top:4px;">
+            <span class="mono text-xs text-neon">${escapeHtml(user.memberId)}</span>
+            ${pillHtml(user.verificationStatus === "VERIFIED" ? "VERIFIED" : "VERIFY ID", user.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
+          </div>
+        </div>
+        <button class="icon-btn" data-action="nav" data-route="notifications" aria-label="Notifications">
+          <span>🔔</span>
+          ${unreadNotifs > 0 ? `<span class="badge-dot">${unreadNotifs}</span>` : ""}
+        </button>
+      </div>
+
+      ${demoBannerHtml(cfg.isDemoMode)}
+
+      ${!isStandalone ? `
+        <div class="install-banner">
+          <div>
+            <div class="fw-bold text-sm">Install MACHINAX on Android Chrome</div>
+            <div class="text-xs text-sage">${canInstall ? "Tap Install for fullscreen app icon & offline access." : "Open Chrome menu (⋮) → Add to Home screen / Install app."}</div>
+          </div>
+          ${canInstall
+            ? `<button class="btn btn-primary btn-sm" data-action="install-pwa">Install App</button>`
+            : `<button class="btn btn-outline btn-sm" data-action="open-install-guide">How to Install</button>`}
+        </div>` : ""}
+
+      <div class="hero-card">
+        <div class="hero-card-bg">
+          <div class="row-between">
+            <span class="mono text-xs text-sage">SIMULATED WALLET BALANCE</span>
+            ${pillHtml("DEMO LEDGER", "amber")}
+          </div>
+          <div class="display-amount">${escapeHtml(formatKes(user.availableBalanceKes))}</div>
+          ${user.pendingBalanceKes > 0
+            ? `<div class="text-xs text-amber">Pending Payout Hold: ${escapeHtml(formatKes(user.pendingBalanceKes))}</div>`
+            : ""}
+          <div class="row" style="margin-top:14px;">
+            <button class="btn btn-primary" style="flex:1;" data-action="nav" data-route="machines">Explore Machines</button>
+            <button class="btn btn-outline" data-action="nav" data-route="wallet">Wallet</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card clickable" data-action="nav" data-route="transactions">
+          <div class="row-between text-xs text-sage"><span>Verified Distributions</span><span class="mono">DEMO</span></div>
+          <div class="display-title text-neon" style="margin-top:6px;">${escapeHtml(formatKesCompact(user.totalDistributionsKes))}</div>
+        </div>
+        <div class="card clickable" data-action="nav" data-route="my-machines">
+          <div class="row-between text-xs text-sage"><span>Active Machines</span><span class="mono">LIVE</span></div>
+          <div class="display-title" style="margin-top:6px;">${activeMachines.length}</div>
+        </div>
+        <div class="card clickable" data-action="nav" data-route="my-machines">
+          <div class="row-between text-xs text-sage"><span>Today's Distributions</span><span class="mono">24H</span></div>
+          <div class="display-title text-neon" style="margin-top:6px;">${escapeHtml(formatKesCompact(todaysDistributions))}</div>
+        </div>
+        <div class="card clickable" data-action="nav" data-route="calculator">
+          <div class="row-between text-xs text-sage"><span>Earnings Calculator</span><span class="mono">TOOL</span></div>
+          <div class="display-title text-amber" style="margin-top:6px;">Simulate</div>
+        </div>
+      </div>
+
+      ${user.verificationStatus !== "VERIFIED" ? `
+        <div class="card highlighted clickable" data-action="nav" data-route="verification">
+          <div class="fw-bold text-amber">Complete Account Verification</div>
+          <div class="text-xs text-sage" style="margin-top:4px;">Verify your Kenyan phone and ID reference to unlock simulated withdrawal testing.</div>
+        </div>` : ""}
+
+      ${activeAnns.length > 0 ? `
+        <div class="card">
+          <div class="fw-bold text-sm text-neon">${escapeHtml(activeAnns[0].title)}</div>
+          <div class="text-xs text-sage" style="margin-top:4px;">${escapeHtml(activeAnns[0].body)}</div>
+        </div>` : ""}
+
+      <div class="card clickable" data-action="nav" data-route="machines">
+        <div class="row-between">
+          <div>
+            <div class="fw-bold">12 Machine Packages Available</div>
+            <div class="text-xs text-sage">KSh 200 Starter to KSh 100,000 Enterprise • 12–30 days</div>
+          </div>
+          <span class="text-neon fw-bold">Browse →</span>
+        </div>
+      </div>
+
+      <div class="row-between">
+        <div class="fw-bold">Recent Ledger Activity</div>
+        <button class="btn btn-ghost btn-sm" data-action="nav" data-route="transactions">View All</button>
+      </div>
+
+      <div class="col">
+        ${userTx.length === 0
+          ? `<div class="card text-sm text-sage">No transactions yet. Explore Machines or initiate a Demo M-Pesa deposit in Wallet.</div>`
+          : userTx.slice(0, 5).map(transactionCardHtml).join("")}
+      </div>
+    </div>
+  `;
+}
+
+export function renderMarketplaceScreen({ state, category = "ALL", search = "" }) {
+  const q = search.trim().toLowerCase();
+  const filtered = state.machines.filter((m) => {
+    const catOk = category === "ALL" || m.category === category;
+    const searchOk = !q || m.name.toLowerCase().includes(q) || m.code.toLowerCase().includes(q) || m.description.toLowerCase().includes(q);
+    return catOk && searchOk;
+  });
+
+  return `
+    <div class="page-container">
+      <div class="row-between">
+        <div>
+          <h1 class="display-title">Machine Marketplace</h1>
+          <div class="text-xs text-sage">${state.machines.length} revenue-sharing hardware packages</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-action="nav" data-route="calculator">Calculator</button>
+      </div>
+
+      <input id="market-search" class="input" value="${escapeHtml(search)}" placeholder="Search solar, EV, cold-chain, edge vault..." />
+
+      <div class="chips-scroll">
+        <button class="chip ${category === "ALL" ? "active" : ""}" data-action="market-cat" data-cat="ALL">All (${state.machines.length})</button>
+        ${MACHINE_CATEGORIES.map((c) => `
+          <button class="chip ${category === c.id ? "active" : ""}" data-action="market-cat" data-cat="${c.id}">${escapeHtml(c.label)}</button>
+        `).join("")}
+      </div>
+
+      <div class="grid-auto">
+        ${filtered.map((m) => {
+          const available = m.isActive && m.availableUnits > 0;
+          return `
+            <div class="card clickable" data-action="open-machine" data-id="${escapeHtml(m.id)}">
+              <div class="row" style="align-items:flex-start;">
+                ${machineArtHtml(m, 108, 102)}
+                <div style="flex:1;min-width:0;">
+                  <div class="row-between">
+                    ${pillHtml(m.category, "neon")}
+                    ${pillHtml(available ? `${m.availableUnits} left` : "Unavailable", available ? "emerald" : "coral")}
+                  </div>
+                  <div class="fw-bold" style="margin-top:6px;">${escapeHtml(m.name)}</div>
+                  <div class="text-xs text-sage" style="margin-top:3px;">${escapeHtml(m.description)}</div>
+                  <div class="row-between" style="margin-top:10px;">
+                    <div>
+                      <div class="text-xs text-sage">Price</div>
+                      <div class="mono fw-bold">${escapeHtml(formatKesCompact(m.purchasePriceKes))}</div>
+                    </div>
+                    <div>
+                      <div class="text-xs text-sage">Est. Daily</div>
+                      <div class="mono fw-bold text-neon">${escapeHtml(formatKesCompact(m.projectedDailyDistributionKes))}</div>
+                    </div>
+                    <div style="text-align:right;">
+                      <div class="text-xs text-sage">Total (${m.durationDays}d)</div>
+                      <div class="mono fw-bold">${escapeHtml(formatKesCompact(m.estimatedTotalPayoutKes))}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>`;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
+export function renderMachineDetailScreen({ state, machineId }) {
+  const m = state.machines.find((item) => item.id === machineId);
+  if (!m) {
+    return `<div class="page-container"><div class="card">Machine package not found.</div></div>`;
+  }
+  const b = calculateEarningsBreakdown(m.purchasePriceKes, m.estimatedTotalPayoutKes, m.durationDays);
+  const canBuy = m.isActive && m.availableUnits > 0;
+
+  return `
+    <div class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn" data-action="back" aria-label="Back">←</button>
+        <div>
+          <div class="topbar-title">${escapeHtml(m.name)}</div>
+          <div class="topbar-sub">${escapeHtml(m.code)} • ${escapeHtml(m.category)}</div>
+        </div>
+      </div>
+    </div>
+    <div class="page-container">
+      ${demoBannerHtml(true)}
+      <div class="machine-art" style="width:100%;height:200px;">
+        <img src="${tierImageForKey(m.tierImageKey)}" alt="${escapeHtml(m.name)}" />
+        ${machineArtHtml(m, 300, 200, `${m.code} • ${m.category}`).match(/<svg[\s\S]*<\/svg>/)?.[0] || ""}
+        <span class="machine-code-tag">${escapeHtml(m.code)} • ${escapeHtml(m.category)}</span>
+      </div>
+
+      <div class="card highlighted">
+        <div class="row-between">
+          <div>
+            <div class="text-xs text-sage">Purchase Price (Capital)</div>
+            <div class="display-amount">${escapeHtml(formatKes(m.purchasePriceKes))}</div>
+          </div>
+          ${pillHtml(canBuy ? `${m.availableUnits} Units Available` : "Paused / Sold Out", canBuy ? "emerald" : "coral")}
+        </div>
+        <div class="text-sm" style="margin-top:8px;">${escapeHtml(m.description)}</div>
+      </div>
+
+      <div class="card col">
+        <div class="fw-bold">Illustrative Financial Assumptions</div>
+        ${kvRowHtml("Capital Allocation", formatKes(b.capitalKes))}
+        ${kvRowHtml("Projected Surplus (Illustrative)", formatKes(b.projectedSurplusKes), "text-neon")}
+        ${kvRowHtml("Estimated Total Payout", formatKes(b.estimatedTotalPayoutKes))}
+        ${kvRowHtml("Contract Duration", `${b.earningDays} days`)}
+        ${kvRowHtml("Projected Daily Distribution", `${formatKes(b.illustrativeDailyDistributionKes)} / day`, "text-neon")}
+        ${capitalBarHtml(b.capitalPortionRatio)}
+      </div>
+
+      <div class="card col">
+        <div class="fw-bold">Verified Revenue Backing &amp; Contract Terms</div>
+        <div class="text-sm">Revenue Source: ${escapeHtml(m.revenueSourceSummary)}</div>
+        <div class="text-xs text-sage">${escapeHtml(m.contractTerms)}</div>
+        <div class="text-xs text-amber">
+          Returns are not guaranteed. Actual daily distributions depend strictly on verified operating revenue minus expenses.
+        </div>
+      </div>
+
+      <button class="btn btn-outline btn-full" data-action="calc-machine" data-id="${escapeHtml(m.id)}">
+        Simulate in Earnings Calculator
+      </button>
+      <button class="btn btn-primary btn-full" data-action="buy-machine" data-id="${escapeHtml(m.id)}" ${canBuy ? "" : "disabled"}>
+        ${canBuy ? `BUY MACHINE (${escapeHtml(formatKesCompact(m.purchasePriceKes))})` : "Currently Unavailable"}
+      </button>
+    </div>
+  `;
+}
+
+export function renderPurchaseConfirmScreen({ state, user, machineId }) {
+  const m = state.machines.find((item) => item.id === machineId);
+  if (!m || !user) return `<div class="page-container"><div class="card">Unable to load purchase context.</div></div>`;
+  const hasFunds = user.availableBalanceKes >= m.purchasePriceKes;
+  const remaining = user.availableBalanceKes - m.purchasePriceKes;
+
+  return `
+    <div class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn" data-action="back" aria-label="Back">←</button>
+        <div>
+          <div class="topbar-title">Confirm Machine Purchase</div>
+          <div class="topbar-sub">Demo Mode Contract Activation</div>
+        </div>
+      </div>
+    </div>
+    <div class="page-container">
+      ${demoBannerHtml(true)}
+      <div class="hero-card">
+        <div class="hero-card-bg col">
+          <div class="mono text-xs text-neon">CONTRACT SUMMARY</div>
+          <div class="display-title">${escapeHtml(m.name)}</div>
+          <div class="text-xs text-sage">${escapeHtml(m.code)} • ${m.durationDays}-day revenue-share term</div>
+          ${kvRowHtml("Member ID", user.memberId)}
+          ${kvRowHtml("Purchase Capital (Demo)", formatKes(m.purchasePriceKes))}
+          ${kvRowHtml("Current Wallet Balance", formatKes(user.availableBalanceKes))}
+          ${kvRowHtml("Balance After Purchase", hasFunds ? formatKes(remaining) : "Insufficient Funds", hasFunds ? "text-neon" : "text-coral")}
+        </div>
+      </div>
+
+      ${!hasFunds ? `
+        <div class="card col">
+          <div class="fw-bold text-coral">Insufficient Simulated Wallet Balance</div>
+          <div class="text-xs text-sage">
+            You need ${escapeHtml(formatKes(m.purchasePriceKes - user.availableBalanceKes))} more in your simulated wallet to activate this machine.
+          </div>
+          <button class="btn btn-outline btn-full" data-action="nav" data-route="deposit">Go to M-Pesa Demo Deposit</button>
+        </div>` : ""}
+
+      <form id="form-confirm-purchase" data-machine-id="${escapeHtml(m.id)}" class="col">
+        <label class="card row" style="cursor:pointer;">
+          <input type="checkbox" name="acceptDisclosure" required style="width:20px;height:20px;accent-color:#00FF7F;" />
+          <span class="text-xs">
+            I understand this is Demo Mode using simulated KSh balances, and that revenue-sharing distributions are non-guaranteed projections dependent on verified machine revenue.
+          </span>
+        </label>
+        <button type="submit" class="btn btn-primary btn-full" ${hasFunds ? "" : "disabled"}>
+          Confirm &amp; Activate Machine
+        </button>
+      </form>
+    </div>
+  `;
+}
+
+export function renderCalculatorScreen({ state, calcPrice, calcPayout, calcDays }) {
+  const b = calculateEarningsBreakdown(calcPrice, calcPayout, calcDays);
+  return `
+    <div class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn" data-action="back" aria-label="Back">←</button>
+        <div>
+          <div class="topbar-title">Earnings Calculator</div>
+          <div class="topbar-sub">Capital vs. Illustrative Projected Surplus</div>
+        </div>
+      </div>
+    </div>
+    <div class="page-container">
+      ${demoBannerHtml(true)}
+      <div class="text-xs text-sage">Select Machine Preset</div>
+      <div class="chips-scroll">
+        ${state.machines.map((m) => `
+          <button class="chip ${Number(calcPrice) === m.purchasePriceKes && Number(calcDays) === m.durationDays ? "active" : ""}"
+            data-action="calc-preset"
+            data-price="${m.purchasePriceKes}"
+            data-payout="${m.estimatedTotalPayoutKes}"
+            data-days="${m.durationDays}">
+            ${escapeHtml(m.name.split(" ")[0])} (${escapeHtml(formatKesCompact(m.purchasePriceKes))})
+          </button>
+        `).join("")}
+      </div>
+
+      <div class="card col">
+        <div class="field">
+          <label for="calc-price">Purchase Capital (KSh)</label>
+          <input id="calc-price" type="number" min="0" class="input" value="${escapeHtml(calcPrice)}" />
+        </div>
+        <div class="field">
+          <label for="calc-payout">Total Projected Payout (KSh)</label>
+          <input id="calc-payout" type="number" min="0" class="input" value="${escapeHtml(calcPayout)}" />
+        </div>
+        <div class="field">
+          <div class="row-between">
+            <label for="calc-days">Earning Duration</label>
+            <span id="calc-days-label" class="mono text-neon fw-bold">${escapeHtml(calcDays)} Days</span>
+          </div>
+          <input id="calc-days" type="range" min="12" max="30" value="${escapeHtml(calcDays)}" style="accent-color:#00FF7F;" />
+        </div>
+      </div>
+
+      <div class="hero-card">
+        <div class="hero-card-bg col" id="calc-result-box">
+          <div class="mono text-xs text-sage">ILLUSTRATIVE DAILY DISTRIBUTION</div>
+          <div class="display-amount text-neon">${escapeHtml(formatKes(b.illustrativeDailyDistributionKes))} / day</div>
+          <div class="text-xs text-sage">
+            Formula: ${escapeHtml(formatKesCompact(b.estimatedTotalPayoutKes))} ÷ ${b.earningDays} earning days
+          </div>
+          <div class="divider"></div>
+          ${kvRowHtml("Capital Allocation (Principal)", formatKes(b.capitalKes))}
+          ${kvRowHtml("Projected Surplus (Profit Share)", formatKes(b.projectedSurplusKes), "text-neon")}
+          ${kvRowHtml("Estimated Total Payout", formatKes(b.estimatedTotalPayoutKes))}
+          <div style="margin-top:6px;">${capitalBarHtml(b.capitalPortionRatio)}</div>
+        </div>
+      </div>
+
+      <div class="card text-xs text-sage">
+        Compliance Notice: This calculator shows illustrative assumptions only. It does not guarantee fixed investment returns. Real distributions require verified business revenue and signed contracts.
+      </div>
+    </div>
+  `;
+}
+
+export function renderMyMachinesScreen({ state, user, tab = "active" }) {
+  const mine = state.userMachines.filter((m) => m.userId === user.id);
+  const active = mine.filter((m) => !m.isCompleted);
+  const completed = mine.filter((m) => m.isCompleted);
+  const shown = tab === "active" ? active : completed;
+  const totalInvested = mine.reduce((s, m) => s + m.purchasePriceKes, 0);
+  const totalActual = mine.reduce((s, m) => s + m.actualDistributedKes, 0);
+
+  return `
+    <div class="page-container">
+      <div>
+        <h1 class="display-title">My Machines</h1>
+        <div class="text-xs text-sage">Active &amp; completed hardware revenue-share contracts</div>
+      </div>
+      ${demoBannerHtml(true)}
+      <div class="hero-card">
+        <div class="hero-card-bg row-between">
+          <div>
+            <div class="text-xs text-sage">Total Deployed Capital</div>
+            <div class="display-title">${escapeHtml(formatKesCompact(totalInvested))}</div>
+          </div>
+          <div style="text-align:right;">
+            <div class="text-xs text-sage">Actual Verified Distributions</div>
+            <div class="display-title text-neon">${escapeHtml(formatKesCompact(totalActual))}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab-btn ${tab === "active" ? "active" : ""}" data-action="mymachines-tab" data-tab="active">Active (${active.length})</button>
+        <button class="tab-btn ${tab === "completed" ? "active" : ""}" data-action="mymachines-tab" data-tab="completed">Completed (${completed.length})</button>
+      </div>
+
+      <div class="col">
+        ${shown.length === 0 ? `
+          <div class="card col">
+            <div class="fw-bold">${tab === "active" ? "No active machine contracts yet." : "No completed contracts yet."}</div>
+            <div class="text-xs text-sage">Explore the MACHINAX Marketplace starting from KSh 200 (Demo Mode).</div>
+            <button class="btn btn-primary btn-full" data-action="nav" data-route="machines">Browse Marketplace</button>
+          </div>` : shown.map((c) => {
+            const remaining = Math.max(0, c.durationDays - c.daysPaid);
+            const pct = c.durationDays > 0 ? Math.min(100, Math.round((c.daysPaid / c.durationDays) * 100)) : 0;
+            const tierKey = c.category === "STARTER" || c.category === "STANDARD"
+              ? "starter"
+              : c.category === "ADVANCED" || c.category === "PREMIUM"
+                ? "industrial"
+                : "enterprise";
+            return `
+              <div class="card highlighted col">
+                <div class="row" style="align-items:flex-start;">
+                  ${machineArtHtml({ name: c.machineName, visualType: c.visualType, tierImageKey: tierKey }, 92, 88, c.contractReference)}
+                  <div style="flex:1;min-width:0;">
+                    <div class="row-between">
+                      <div class="fw-bold">${escapeHtml(c.machineName)}</div>
+                      ${pillHtml(c.isCompleted ? "COMPLETED" : `${remaining}d LEFT`, c.isCompleted ? "emerald" : "neon")}
+                    </div>
+                    <div class="text-xs text-sage" style="margin-top:3px;">
+                      Purchased ${escapeHtml(formatDateOnly(c.purchasedAt))} • ${c.durationDays}-day cycle
+                    </div>
+                    <div class="row-between" style="margin-top:8px;">
+                      <div>
+                        <div class="text-xs text-sage">Daily Proj.</div>
+                        <div class="mono text-sm fw-bold">${escapeHtml(formatKesCompact(c.projectedDailyDistributionKes))}</div>
+                      </div>
+                      <div style="text-align:right;">
+                        <div class="text-xs text-sage">Actual Distributed</div>
+                        <div class="mono text-sm fw-bold text-neon">${escapeHtml(formatKesCompact(c.actualDistributedKes))}</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+                <div class="row-between text-xs mono text-sage">
+                  <span>Day ${c.daysPaid} of ${c.durationDays}</span>
+                  <span>Est. Target: ${escapeHtml(formatKesCompact(c.estimatedTotalPayoutKes))}</span>
+                </div>
+              </div>`;
+          }).join("")}
+      </div>
+    </div>
+  `;
+}

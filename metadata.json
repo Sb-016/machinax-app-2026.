@@ -1,0 +1,6 @@
+{
+  "name": "Machinax",
+  "description": "Technology-powered machine marketplace and revenue-sharing platform for Kenyan users with M-Pesa integration architecture and demo mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="obsidian_black">#FF060A08</color>
+    <color name="dark_forest">#FF0F1E17</color>
+    <color name="neon_green">#FF00FF7F</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>
