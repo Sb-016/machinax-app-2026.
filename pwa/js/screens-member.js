@@ -8,7 +8,6 @@ import {
 } from "./security.js";
 import {
   capitalBarHtml,
-  gatewayNoticeHtml,
   kvRowHtml,
   machineArtHtml,
   pillHtml,
@@ -223,8 +222,6 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
         </div>
       </div>
 
-      ${gatewayNoticeHtml(cfg.paymentGatewayConfigured)}
-
       ${!isStandalone ? `
         <div class="install-banner">
           <div>
@@ -240,7 +237,7 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
         <div class="hero-card-bg">
           <div class="row-between">
             <span class="mono text-xs text-sage">AVAILABLE WALLET BALANCE</span>
-            ${pillHtml(cfg.paymentGatewayConfigured ? "LIVE LEDGER" : "GATEWAY PENDING", cfg.paymentGatewayConfigured ? "emerald" : "amber")}
+            ${pillHtml("LIVE LEDGER", "emerald")}
           </div>
           <div class="display-amount">${escapeHtml(formatKes(user.availableBalanceKes))}</div>
           ${user.pendingBalanceKes > 0
@@ -391,7 +388,6 @@ export function renderMachineDetailScreen({ state, machineId }) {
       </div>
     </div>
     <div class="page-container">
-      ${gatewayNoticeHtml(state.platformConfig.paymentGatewayConfigured)}
       <div class="machine-art" style="width:100%;height:200px;">
         <img src="${tierImageForKey(m.tierImageKey)}" alt="${escapeHtml(m.name)}" />
         ${machineArtHtml(m, 300, 200, `${m.code} • ${m.category}`).match(/<svg[\s\S]*<\/svg>/)?.[0] || ""}
@@ -455,7 +451,6 @@ export function renderPurchaseConfirmScreen({ state, user, machineId }) {
       </div>
     </div>
     <div class="page-container">
-      ${gatewayNoticeHtml(state.platformConfig.paymentGatewayConfigured)}
       <div class="hero-card">
         <div class="hero-card-bg col">
           <div class="mono text-xs text-neon">CONTRACT SUMMARY</div>

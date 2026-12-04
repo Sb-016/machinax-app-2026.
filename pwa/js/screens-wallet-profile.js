@@ -1,3 +1,4 @@
+import { MPESA_DEPOSIT_PHONE } from "./seed.js";
 import {
   escapeHtml,
   formatDateTime,
@@ -6,7 +7,6 @@ import {
   maskPhone
 } from "./security.js";
 import {
-  gatewayNoticeHtml,
   kvRowHtml,
   pillHtml,
   transactionCardHtml
@@ -26,6 +26,7 @@ function statusTone(status) {
     case "APPROVED":
     case "PENDING_REVIEW":
       return "neon";
+    case "PENDING_CONFIRMATION":
     case "STK_PUSH_SENT":
     case "PENDING_APPROVAL":
     case "PENDING":
@@ -37,8 +38,14 @@ function statusTone(status) {
   }
 }
 
+function depositStatusLabel(status) {
+  if (status === "PENDING_CONFIRMATION" || status === "STK_PUSH_SENT") return "WAITING CONFIRMATION";
+  if (status === "VERIFIED_CREDITED") return "APPROVED & CREDITED";
+  if (status === "REJECTED") return "REJECTED";
+  return status;
+}
+
 export function renderWalletScreen({ state, user }) {
-  const cfg = state.platformConfig;
   const deposits = state.deposits.filter((d) => d.userId === user.id);
   const withdrawals = state.withdrawals.filter((w) => w.userId === user.id);
   const txs = state.transactions.filter((t) => t.userId === user.id);
@@ -49,8 +56,6 @@ export function renderWalletScreen({ state, user }) {
         <h1 class="display-title">Wallet &amp; M-Pesa</h1>
         <div class="text-xs text-sage">PostgreSQL server-verified ledger • Zero client balance editing</div>
       </div>
-
-      ${gatewayNoticeHtml(cfg.paymentGatewayConfigured)}
 
       <div class="hero-card">
         <div class="hero-card-bg col">
@@ -70,18 +75,22 @@ export function renderWalletScreen({ state, user }) {
         </div>
       </div>
 
-      <div class="card col">
+      <div class="card highlighted col">
         <div class="row-between">
           <div>
-            <div class="fw-bold text-sm">Safaricom Daraja Payment Integration</div>
-            <div class="text-xs text-sage">${cfg.paymentGatewayConfigured ? "Server webhook verification active" : "Awaiting server-side Daraja Edge Function & keys"}</div>
+            <div class="fw-bold text-sm">M-Pesa Send Money Deposit</div>
+            <div class="text-xs text-sage">Send Money to <span class="mono text-neon fw-bold">${MPESA_DEPOSIT_PHONE}</span> &amp; paste your M-Pesa code</div>
           </div>
-          ${pillHtml(cfg.paymentGatewayConfigured ? "LIVE GATEWAY" : "NOT CONFIGURED", cfg.paymentGatewayConfigured ? "emerald" : "amber")}
+          ${pillHtml("SEND MONEY", "emerald")}
         </div>
         <div class="text-xs text-sage">
-          1. Client submits STK Push request to a server Edge Function (<span class="mono">STK_PUSH_SENT</span>).<br/>
-          2. Safaricom Daraja sends signed webhook callback to server (<span class="mono">CALLBACK_RECEIVED</span>).<br/>
-          3. Server verifies <span class="mono">ResultCode == 0</span>, receipt, and amount before crediting (<span class="mono">VERIFIED_CREDITED</span>).
+          1. Open M-Pesa → <strong>Send Money</strong> → <span class="mono text-neon fw-bold">${MPESA_DEPOSIT_PHONE}</span>.<br/>
+          2. Paste your M-Pesa confirmation code in <strong>Deposit (M-Pesa)</strong>.<br/>
+          3. Wait for admin confirmation — once approved, your account balance is updated.
+        </div>
+        <div class="row" style="margin-top:4px;">
+          <button class="btn btn-primary btn-sm" style="flex:1;" data-action="nav" data-route="deposit">Submit M-Pesa Code</button>
+          <button class="btn btn-outline btn-sm" data-action="copy-mpesa-number">Copy ${MPESA_DEPOSIT_PHONE}</button>
         </div>
       </div>
 
@@ -92,16 +101,17 @@ export function renderWalletScreen({ state, user }) {
 
       <div class="col">
         ${deposits.length === 0
-          ? `<div class="card text-xs text-sage">No verified M-Pesa deposits recorded yet.</div>`
+          ? `<div class="card text-xs text-sage">No M-Pesa deposits submitted yet.</div>`
           : deposits.slice(0, 6).map((d) => `
             <div class="card col">
               <div class="row-between">
                 <div>
                   <div class="fw-bold text-sm">${escapeHtml(formatKes(d.amountKes))} • ${escapeHtml(maskPhone(d.mpesaPhone))}</div>
-                  <div class="text-xs mono text-sage">${escapeHtml(d.checkoutRequestId || d.id)}</div>
-                  ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">Receipt: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
+                  ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">M-Pesa Code: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
+                  <div class="text-xs text-sage">${escapeHtml(formatDateTime(d.createdAt))}</div>
+                  ${d.failureReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(d.failureReason)}</div>` : ""}
                 </div>
-                ${pillHtml(d.status, statusTone(d.status))}
+                ${pillHtml(depositStatusLabel(d.status), statusTone(d.status))}
               </div>
             </div>
           `).join("")}
@@ -121,7 +131,7 @@ export function renderWalletScreen({ state, user }) {
                 <div>
                   <div class="fw-bold text-sm">${escapeHtml(formatKes(w.amountKes))} → ${escapeHtml(maskPhone(w.mpesaPhone))}</div>
                   <div class="text-xs text-sage">${escapeHtml(w.scheduledWindow)} • ${escapeHtml(formatDateTime(w.requestedAt))}</div>
-                  ${w.mpesaB2cReceipt ? `<div class="text-xs mono text-neon">B2C Receipt: ${escapeHtml(w.mpesaB2cReceipt)}</div>` : ""}
+                  ${w.mpesaB2cReceipt ? `<div class="text-xs mono text-neon">M-Pesa Receipt: ${escapeHtml(w.mpesaB2cReceipt)}</div>` : ""}
                   ${w.rejectionReason ? `<div class="text-xs text-coral">Reason: ${escapeHtml(w.rejectionReason)}</div>` : ""}
                 </div>
                 ${pillHtml(w.status, statusTone(w.status))}
@@ -145,47 +155,81 @@ export function renderWalletScreen({ state, user }) {
 }
 
 export function renderDepositScreen({ state, user }) {
-  const cfg = state.platformConfig;
   const deposits = state.deposits.filter((d) => d.userId === user.id);
+  const pendingCount = deposits.filter((d) => d.status === "PENDING_CONFIRMATION" || d.status === "STK_PUSH_SENT").length;
   return `
     <div class="topbar">
       <div class="topbar-left">
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
-          <div class="topbar-title">M-Pesa Daraja Deposit</div>
-          <div class="topbar-sub">Server-Side Safaricom Webhook Pipeline</div>
+          <div class="topbar-title">M-Pesa Send Money Deposit</div>
+          <div class="topbar-sub">Send to ${MPESA_DEPOSIT_PHONE} &amp; Paste M-Pesa Code</div>
         </div>
       </div>
     </div>
     <div class="page-container">
-      ${gatewayNoticeHtml(cfg.paymentGatewayConfigured)}
-
-      <div class="card highlighted col">
-        <div class="fw-bold">${cfg.paymentGatewayConfigured ? "M-Pesa STK Push Deposit" : "Live Deposits Disabled (Gateway Not Configured)"}</div>
-        <div class="text-xs text-sage">
-          Real M-Pesa deposits require Safaricom Daraja credentials and a verified HTTPS callback Edge Function configured on Supabase. Client-side balance simulation is disabled.
-        </div>
-        ${cfg.paymentGatewayConfigured ? `
-          <div class="text-xs text-neon" style="margin-top:4px;">
-            Connect your Daraja STK Push Edge Function endpoint to initiate live payments for ${escapeHtml(maskPhone(user.mpesaNumber))}.
+      <div class="hero-card">
+        <div class="hero-card-bg col">
+          <div class="row-between">
+            <span class="mono text-xs text-sage">M-PESA SEND MONEY NUMBER</span>
+            ${pillHtml("MANUAL APPROVAL", "neon")}
           </div>
-        ` : ""}
+          <div class="row-between" style="align-items:center;margin-top:4px;">
+            <div class="display-amount mono text-neon">${MPESA_DEPOSIT_PHONE}</div>
+            <button type="button" class="btn btn-outline btn-sm" data-action="copy-mpesa-number">Copy Number</button>
+          </div>
+          <div class="text-xs text-sage" style="line-height:1.55;">
+            <strong>Step 1:</strong> Open M-Pesa → <strong>Send Money</strong> → enter <strong>${MPESA_DEPOSIT_PHONE}</strong>.<br/>
+            <strong>Step 2:</strong> Send your deposit amount in KSh.<br/>
+            <strong>Step 3:</strong> Copy the <strong>M-Pesa confirmation code</strong> from your SMS (e.g. <span class="mono">UCK8912XYZ</span>) and paste it below.<br/>
+            <strong>Step 4:</strong> Wait for admin confirmation — after approval, your account balance is updated manually.
+          </div>
+        </div>
       </div>
 
-      <div class="fw-bold">Verified Deposit History</div>
+      ${pendingCount > 0 ? `
+        <div class="card highlighted col">
+          <div class="fw-bold text-amber">${pendingCount} Deposit${pendingCount > 1 ? "s" : ""} Waiting for Admin Confirmation</div>
+          <div class="text-xs text-sage">
+            Your submitted M-Pesa code is in the admin verification queue. Once confirmed, your wallet balance updates automatically and appears in your ledger.
+          </div>
+        </div>
+      ` : ""}
+
+      <div class="card col">
+        <div class="fw-bold">Paste Your M-Pesa Confirmation Code</div>
+        <form id="form-manual-deposit" class="col">
+          <div class="field">
+            <label for="dep-amount">Amount Sent (KSh)</label>
+            <input id="dep-amount" name="amount" type="number" min="10" step="1" class="input" required placeholder="e.g. 500" />
+          </div>
+          <div class="field">
+            <label for="dep-phone">Your M-Pesa Phone Number</label>
+            <input id="dep-phone" name="phone" class="input" required value="${escapeHtml(user.mpesaNumber || user.phoneNumber || "")}" placeholder="07XX XXX XXX" />
+          </div>
+          <div class="field">
+            <label for="dep-code">M-Pesa Confirmation Code</label>
+            <input id="dep-code" name="mpesaCode" class="input mono" required minlength="6" maxlength="20" style="text-transform:uppercase;" placeholder="Paste code e.g. UCK8912XYZ" />
+          </div>
+          <button type="submit" class="btn btn-primary btn-full">Submit M-Pesa Code for Confirmation</button>
+        </form>
+      </div>
+
+      <div class="fw-bold">Your Deposit Submissions</div>
       <div class="col">
         ${deposits.length === 0
-          ? `<div class="card text-xs text-sage">No deposit transactions recorded yet.</div>`
+          ? `<div class="card text-xs text-sage">No deposit submissions recorded yet.</div>`
           : deposits.map((d) => `
             <div class="card col">
               <div class="row-between">
                 <div>
                   <div class="fw-bold">${escapeHtml(formatKes(d.amountKes))}</div>
-                  <div class="text-xs mono text-sage">${escapeHtml(d.checkoutRequestId || d.id)} • ${escapeHtml(maskPhone(d.mpesaPhone))}</div>
-                  ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">M-Pesa Receipt: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
-                  ${d.failureReason ? `<div class="text-xs text-coral">${escapeHtml(d.failureReason)}</div>` : ""}
+                  ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">M-Pesa Code: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
+                  <div class="text-xs text-sage">From ${escapeHtml(maskPhone(d.mpesaPhone))} • ${escapeHtml(formatDateTime(d.createdAt))}</div>
+                  ${d.adminNote ? `<div class="text-xs text-emerald">Admin Note: ${escapeHtml(d.adminNote)}</div>` : ""}
+                  ${d.failureReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(d.failureReason)}</div>` : ""}
                 </div>
-                ${pillHtml(d.status, statusTone(d.status))}
+                ${pillHtml(depositStatusLabel(d.status), statusTone(d.status))}
               </div>
             </div>
           `).join("")}
@@ -205,7 +249,6 @@ export function renderWithdrawScreen({ state, user, idempotencyKey }) {
     .reduce((sum, w) => sum + w.amountKes, 0);
   const remainingDailyCap = Math.max(0, cfg.maxPlatformDailyWithdrawalKes - usedToday);
   const canSubmit =
-    cfg.paymentGatewayConfigured &&
     user.verificationStatus === "VERIFIED" &&
     !hasPending &&
     user.availableBalanceKes >= cfg.minWithdrawalKes;
@@ -221,8 +264,6 @@ export function renderWithdrawScreen({ state, user, idempotencyKey }) {
       </div>
     </div>
     <div class="page-container">
-      ${gatewayNoticeHtml(cfg.paymentGatewayConfigured)}
-
       <div class="hero-card">
         <div class="hero-card-bg col">
           <div class="mono text-xs text-sage">WITHDRAWAL POLICY &amp; LIMITS</div>
@@ -264,7 +305,7 @@ export function renderWithdrawScreen({ state, user, idempotencyKey }) {
           </div>
           <div class="text-xs mono text-sage">Idempotency Token: ${escapeHtml(idempotencyKey)}</div>
           <button type="submit" class="btn btn-primary btn-full" ${canSubmit ? "" : "disabled"}>
-            ${cfg.paymentGatewayConfigured ? "Submit Withdrawal Request" : "Withdrawals Disabled Until Gateway Configured"}
+            Submit Withdrawal Request
           </button>
         </form>
       </div>
@@ -279,7 +320,7 @@ export function renderWithdrawScreen({ state, user, idempotencyKey }) {
                 <div>
                   <div class="fw-bold">${escapeHtml(formatKes(w.amountKes))}</div>
                   <div class="text-xs text-sage">${escapeHtml(maskPhone(w.mpesaPhone))} • ${escapeHtml(formatDateTime(w.requestedAt))}</div>
-                  ${w.mpesaB2cReceipt ? `<div class="text-xs mono text-neon">B2C Receipt: ${escapeHtml(w.mpesaB2cReceipt)}</div>` : ""}
+                  ${w.mpesaB2cReceipt ? `<div class="text-xs mono text-neon">M-Pesa Receipt: ${escapeHtml(w.mpesaB2cReceipt)}</div>` : ""}
                   ${w.rejectionReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(w.rejectionReason)}</div>` : ""}
                 </div>
                 ${pillHtml(w.status, statusTone(w.status))}
@@ -678,9 +719,9 @@ export function renderLegalScreen() {
     </div>
     <div class="page-container">
       <div class="card highlighted col">
-        <div class="fw-bold text-amber">1. Payment Gateway Readiness</div>
+        <div class="fw-bold text-neon">1. Manual M-Pesa Confirmation &amp; Payouts</div>
         <div class="text-sm text-sage">
-          M-Pesa deposits and B2C withdrawals remain disabled until server-side Safaricom Daraja credentials, signed webhook validation, and payment reconciliation are configured and verified.
+          Members send deposits via M-Pesa Send Money to <span class="mono">${MPESA_DEPOSIT_PHONE}</span> and submit their M-Pesa confirmation code for verification. Wallet balances and payouts are updated and approved exclusively by authorized Finance/Super Admins with immutable audit logs.
         </div>
       </div>
       <div class="card col">

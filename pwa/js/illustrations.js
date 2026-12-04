@@ -133,13 +133,8 @@ export function machineArtHtml(machine, widthPx = 112, heightPx = 104, badgeOver
     </div>`;
 }
 
-export function gatewayNoticeHtml(paymentGatewayConfigured = false) {
-  if (paymentGatewayConfigured) return "";
-  return `
-    <div class="demo-banner">
-      <span class="text-amber fw-bold">M-PESA</span>
-      <span><strong>M-Pesa: NOT CONFIGURED</strong> • Deposits and payouts are disabled until server-side Safaricom Daraja credentials &amp; webhooks are configured.</span>
-    </div>`;
+export function gatewayNoticeHtml() {
+  return "";
 }
 
 export function supabaseConfigNoticeHtml(supabaseConfigured = true) {
@@ -180,7 +175,7 @@ export function capitalBarHtml(capitalRatio) {
 }
 
 export function transactionCardHtml(tx) {
-  const credits = ["DEPOSIT", "REVENUE_DISTRIBUTION", "REFERRAL_MARKETING_BONUS", "WITHDRAWAL_REFUND"];
+  const credits = ["DEPOSIT", "REVENUE_DISTRIBUTION", "REFERRAL_MARKETING_BONUS", "WITHDRAWAL_REFUND", "ADMIN_BALANCE_CREDIT"];
   const isCredit = credits.includes(tx.type);
   const labels = {
     DEPOSIT: "M-Pesa Deposit",
@@ -189,7 +184,9 @@ export function transactionCardHtml(tx) {
     WITHDRAWAL_REQUEST: "Withdrawal Hold",
     WITHDRAWAL_PAID: "Withdrawal Paid",
     WITHDRAWAL_REFUND: "Withdrawal Refund",
-    REFERRAL_MARKETING_BONUS: "Marketing Referral Bonus"
+    REFERRAL_MARKETING_BONUS: "Marketing Referral Bonus",
+    ADMIN_BALANCE_CREDIT: "Admin Balance Credit",
+    ADMIN_BALANCE_DEBIT: "Admin Balance Adjustment"
   };
   const tone = tx.status === "VERIFIED" || tx.status === "COMPLETED"
     ? "emerald"

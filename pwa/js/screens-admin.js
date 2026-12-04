@@ -1,4 +1,4 @@
-import { ADMIN_ROLES } from "./seed.js";
+import { ADMIN_ROLES, MPESA_DEPOSIT_PHONE } from "./seed.js";
 import {
   escapeHtml,
   formatDateTime,
@@ -163,7 +163,7 @@ export function renderAdminDashboardScreen({
 
         <div class="card highlighted col">
           <div class="fw-bold">Verified Business Revenue &amp; Obligations</div>
-          ${kvRowHtml("M-Pesa Daraja Gateway", cfg.paymentGatewayConfigured ? "CONFIGURED" : "NOT CONFIGURED", cfg.paymentGatewayConfigured ? "text-emerald" : "text-amber")}
+          ${kvRowHtml("M-Pesa Deposit Line", `${MPESA_DEPOSIT_PHONE} (Manual Approval)`, "text-neon")}
           ${kvRowHtml("Verified Business Revenue", formatKes(metrics.verifiedBusinessRevenueKes), "text-emerald")}
           ${kvRowHtml("Documented Operating Expenses", formatKes(metrics.operatingExpensesKes))}
           ${kvRowHtml("Net Distributable Revenue", formatKes(metrics.netRevenueKes), "text-neon")}
@@ -241,7 +241,68 @@ export function renderAdminDashboardScreen({
       ` : ""}
 
       ${adminTab === "treasury" ? `
-        <div class="fw-bold">Withdrawal Requests &amp; B2C Disbursement Queue</div>
+        <div class="fw-bold">M-Pesa Send Money Deposits (${MPESA_DEPOSIT_PHONE})</div>
+        <div class="col">
+          ${state.deposits.length === 0
+            ? `<div class="card text-xs text-sage">No M-Pesa deposit submissions recorded yet.</div>`
+            : [...state.deposits]
+                .sort((a, b) => {
+                  const aPend = a.status === "PENDING_CONFIRMATION" || a.status === "STK_PUSH_SENT" || a.status === "CALLBACK_RECEIVED";
+                  const bPend = b.status === "PENDING_CONFIRMATION" || b.status === "STK_PUSH_SENT" || b.status === "CALLBACK_RECEIVED";
+                  if (aPend !== bPend) return aPend ? -1 : 1;
+                  return b.createdAt - a.createdAt;
+                })
+                .map((d) => {
+                  const isPending = d.status === "PENDING_CONFIRMATION" || d.status === "STK_PUSH_SENT" || d.status === "CALLBACK_RECEIVED";
+                  const depLabel = isPending ? "WAITING CONFIRMATION" : d.status === "VERIFIED_CREDITED" ? "APPROVED & CREDITED" : d.status;
+                  const depTone = d.status === "VERIFIED_CREDITED" ? "emerald" : isPending ? "amber" : "coral";
+                  return `
+                    <div class="card col">
+                      <div class="row-between">
+                        <div>
+                          <div class="fw-bold text-sm">${escapeHtml(d.userName)} • ${escapeHtml(formatKes(d.amountKes))}</div>
+                          <div class="text-xs mono text-neon">${escapeHtml(d.mpesaReceiptNumber || d.checkoutRequestId || d.id)}</div>
+                          <div class="text-xs text-sage">Sender: ${escapeHtml(maskPhone(d.mpesaPhone))} • ${escapeHtml(formatDateTime(d.createdAt))}</div>
+                          ${d.adminNote ? `<div class="text-xs text-emerald">Admin Note: ${escapeHtml(d.adminNote)}</div>` : ""}
+                          ${d.failureReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(d.failureReason)}</div>` : ""}
+                        </div>
+                        ${pillHtml(depLabel, depTone)}
+                      </div>
+                      ${isPending ? `
+                        <div class="row">
+                          <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-approve-dep" data-id="${escapeHtml(d.id)}">Approve &amp; Update Balance</button>
+                          <button class="btn btn-danger btn-sm" style="flex:1;" data-action="admin-open-reject-dep" data-id="${escapeHtml(d.id)}">Reject</button>
+                        </div>
+                      ` : ""}
+                    </div>`;
+                }).join("")}
+        </div>
+
+        <div class="card highlighted col" style="margin-top:8px;">
+          <div class="fw-bold">Manual Account Balance Update</div>
+          <div class="text-xs text-sage">Manually set or update a member's available wallet balance after confirming their M-Pesa transfer.</div>
+          <form id="form-admin-update-balance" class="col">
+            <div class="field">
+              <label for="admin-bal-user">Select Member</label>
+              <select id="admin-bal-user" name="targetUserId" class="select" required>
+                ${state.users.map((u) => `
+                  <option value="${escapeHtml(u.id)}">${escapeHtml(u.fullName)} (${escapeHtml(u.memberId)}) — Current: ${escapeHtml(formatKes(u.availableBalanceKes))}</option>
+                `).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label for="admin-bal-amount">New Available Balance (KSh)</label>
+              <input id="admin-bal-amount" name="newBalanceKes" type="number" min="0" step="0.01" class="input" required placeholder="e.g. 1500" />
+            </div>
+            <div class="field">
+              <label for="admin-bal-reason">Reason / M-Pesa Reference</label>
+              <input id="admin-bal-reason" name="reason" class="input" required minlength="4" placeholder="e.g. Verified M-Pesa deposit UCK8912XYZ" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Update Account Balance</button>
+          </form>
+        </div>
+
+        <div class="fw-bold" style="margin-top:8px;">Withdrawal Requests &amp; Manual M-Pesa Payout Queue</div>
         <div class="col">
           ${state.withdrawals.length === 0
             ? `<div class="card text-xs text-sage">No withdrawal requests submitted yet.</div>`
@@ -252,7 +313,7 @@ export function renderAdminDashboardScreen({
                     <div class="fw-bold">${escapeHtml(w.userName)} • ${escapeHtml(formatKes(w.amountKes))}</div>
                     <div class="text-xs text-sage">${escapeHtml(maskPhone(w.mpesaPhone))} • ${escapeHtml(w.scheduledWindow)}</div>
                     <div class="text-xs mono text-sage">${escapeHtml(w.id)} • ${escapeHtml(formatDateTime(w.requestedAt))}</div>
-                    ${w.mpesaB2cReceipt ? `<div class="text-xs mono text-neon">B2C Receipt: ${escapeHtml(w.mpesaB2cReceipt)}</div>` : ""}
+                    ${w.mpesaB2cReceipt ? `<div class="text-xs mono text-neon">M-Pesa Receipt: ${escapeHtml(w.mpesaB2cReceipt)}</div>` : ""}
                     ${w.rejectionReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(w.rejectionReason)}</div>` : ""}
                   </div>
                   ${pillHtml(w.status, w.status === "PAID" ? "emerald" : w.status === "APPROVED" ? "neon" : w.status === "REJECTED" ? "coral" : "amber")}
@@ -263,29 +324,11 @@ export function renderAdminDashboardScreen({
                     <button class="btn btn-danger btn-sm" style="flex:1;" data-action="admin-open-reject-wd" data-id="${escapeHtml(w.id)}">Reject</button>
                   ` : ""}
                   ${w.status === "APPROVED" ? `
-                    <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-paid-wd" data-id="${escapeHtml(w.id)}" ${cfg.paymentGatewayConfigured ? "" : "disabled"}>
-                      ${cfg.paymentGatewayConfigured ? "Mark Paid (B2C)" : "B2C Disabled"}
+                    <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-paid-wd" data-id="${escapeHtml(w.id)}">
+                      Mark Paid (M-Pesa)
                     </button>
                     <button class="btn btn-danger btn-sm" data-action="admin-open-reject-wd" data-id="${escapeHtml(w.id)}">Reject</button>
                   ` : ""}
-                </div>
-              </div>
-            `).join("")}
-        </div>
-
-        <div class="fw-bold" style="margin-top:8px;">Server-Verified M-Pesa Deposits</div>
-        <div class="col">
-          ${state.deposits.length === 0
-            ? `<div class="card text-xs text-sage">No M-Pesa deposits recorded yet.</div>`
-            : state.deposits.map((d) => `
-              <div class="card col">
-                <div class="row-between">
-                  <div>
-                    <div class="fw-bold text-sm">${escapeHtml(d.userName)} • ${escapeHtml(formatKes(d.amountKes))}</div>
-                    <div class="text-xs mono text-sage">${escapeHtml(d.checkoutRequestId || d.id)} • ${escapeHtml(maskPhone(d.mpesaPhone))}</div>
-                    ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
-                  </div>
-                  ${pillHtml(d.status, d.status === "VERIFIED_CREDITED" ? "emerald" : d.status === "CALLBACK_RECEIVED" ? "neon" : d.status === "FAILED" ? "coral" : "amber")}
                 </div>
               </div>
             `).join("")}
@@ -360,6 +403,7 @@ export function renderAdminDashboardScreen({
               ${kvRowHtml("Total Invested", formatKes(u.totalInvestedKes))}
               ${kvRowHtml("Available Wallet", formatKes(u.availableBalanceKes), "text-neon")}
               <div class="row">
+                <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-update-balance" data-id="${escapeHtml(u.id)}">Update Balance</button>
                 ${u.verificationStatus !== "VERIFIED" ? `
                   <button class="btn btn-outline btn-sm" style="flex:1;" data-action="admin-verify-user" data-id="${escapeHtml(u.id)}">Approve KYC</button>
                 ` : ""}
@@ -367,7 +411,7 @@ export function renderAdminDashboardScreen({
                   data-action="admin-toggle-suspend"
                   data-id="${escapeHtml(u.id)}"
                   data-suspend="${u.isSuspended ? "0" : "1"}">
-                  ${u.isSuspended ? "Reactivate Account" : "Suspend Account"}
+                  ${u.isSuspended ? "Reactivate" : "Suspend"}
                 </button>
               </div>
             </div>

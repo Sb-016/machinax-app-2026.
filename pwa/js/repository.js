@@ -120,6 +120,7 @@ function mapDepositRow(row, userMap) {
     mpesaReceiptNumber: row.mpesa_receipt_number || "",
     status: row.status,
     failureReason: row.failure_reason || "",
+    adminNote: row.admin_note || "",
     createdAt: new Date(row.created_at).getTime(),
     verifiedAt: row.verified_at ? new Date(row.verified_at).getTime() : null
   };
@@ -677,11 +678,32 @@ export class MachinaxSupabaseRepository {
     await this.refresh();
   }
 
-  async requestWithdrawal(amountKes, rawPhone, idempotencyKey) {
-    const client = this.requireClient();
-    if (!this.state.platformConfig.paymentGatewayConfigured) {
-      throw new Error("M-Pesa payment gateway is not configured yet. Real withdrawals require server-side Daraja B2C setup.");
+  async submitManualDeposit({ amountKes, phone, mpesaCode }) {
+    const client = await this.ensureClient();
+    const numericAmount = Number(amountKes);
+    if (!Number.isFinite(numericAmount) || numericAmount < 10) {
+      throw new Error("Enter a valid deposit amount (minimum KSh 10).");
     }
+    const normalizedPhone = normalizeKenyanPhone(phone);
+    if (!normalizedPhone) {
+      throw new Error("Enter a valid Kenyan M-Pesa phone number (07XX or +2547XX).");
+    }
+    const cleanCode = String(mpesaCode || "").trim().replace(/\s+/g, "").toUpperCase();
+    if (!/^[A-Z0-9]{6,20}$/.test(cleanCode)) {
+      throw new Error("Paste a valid M-Pesa confirmation code (6–20 letters and numbers, e.g. UCK8912XYZ).");
+    }
+    const res = await client.rpc("submit_manual_deposit", {
+      p_amount: numericAmount,
+      p_phone: normalizedPhone,
+      p_mpesa_code: cleanCode
+    });
+    assertOk(res, "Unable to submit M-Pesa deposit code.");
+    await this.refresh();
+    return cleanCode;
+  }
+
+  async requestWithdrawal(amountKes, rawPhone, idempotencyKey) {
+    const client = await this.ensureClient();
     const phone = normalizeKenyanPhone(rawPhone);
     if (!phone) throw new Error("Enter a valid Kenyan M-Pesa number.");
     const res = await client.rpc("request_withdrawal", {
@@ -726,6 +748,47 @@ export class MachinaxSupabaseRepository {
     await this.refresh();
   }
 
+  async approveDeposit(depositId, { creditAmountKes = null, note = "" } = {}) {
+    const client = await this.ensureClient();
+    const res = await client.rpc("admin_approve_deposit", {
+      p_deposit_id: depositId,
+      p_credit_amount: creditAmountKes !== null && creditAmountKes !== "" ? Number(creditAmountKes) : null,
+      p_note: String(note || "").trim()
+    });
+    const newBalance = assertOk(res, "Unable to approve M-Pesa deposit.");
+    await this.refresh();
+    return Number(newBalance ?? 0);
+  }
+
+  async rejectDeposit(depositId, reason) {
+    const client = await this.ensureClient();
+    const res = await client.rpc("admin_reject_deposit", {
+      p_deposit_id: depositId,
+      p_reason: String(reason || "").trim()
+    });
+    assertOk(res, "Unable to reject M-Pesa deposit.");
+    await this.refresh();
+  }
+
+  async adminUpdateUserBalance({ targetUserId, newBalanceKes, reason }) {
+    const client = await this.ensureClient();
+    const numericBal = Number(newBalanceKes);
+    if (!Number.isFinite(numericBal) || numericBal < 0) {
+      throw new Error("Enter a valid wallet balance (KSh 0 or greater).");
+    }
+    if (String(reason || "").trim().length < 4) {
+      throw new Error("Provide a reason or M-Pesa reference (min 4 characters).");
+    }
+    const res = await client.rpc("admin_update_user_balance", {
+      p_target_user_id: targetUserId,
+      p_new_available_balance: numericBal,
+      p_reason: String(reason).trim()
+    });
+    const updatedBal = assertOk(res, "Unable to update member balance.");
+    await this.refresh();
+    return Number(updatedBal ?? numericBal);
+  }
+
   async approveWithdrawal(withdrawalId) {
     const client = this.requireClient();
     const res = await client.rpc("admin_approve_withdrawal", { p_wd_id: withdrawalId });
@@ -740,9 +803,9 @@ export class MachinaxSupabaseRepository {
     await this.refresh();
   }
 
-  async markWithdrawalPaid(withdrawalId, b2cReceipt) {
+  async markWithdrawalPaid(withdrawalId, receiptCode) {
     const client = this.requireClient();
-    const res = await client.rpc("admin_mark_withdrawal_paid", { p_wd_id: withdrawalId, p_receipt: b2cReceipt });
+    const res = await client.rpc("admin_mark_withdrawal_paid", { p_wd_id: withdrawalId, p_receipt: receiptCode });
     assertOk(res, "Unable to mark withdrawal paid.");
     await this.refresh();
   }
@@ -852,7 +915,9 @@ export class MachinaxSupabaseRepository {
 
     const buyers = new Set(contracts.map((c) => c.userId)).size;
     const activeContracts = contracts.filter((c) => !c.isCompleted);
-    const pendingDeps = deps.filter((d) => d.status === "STK_PUSH_SENT" || d.status === "CALLBACK_RECEIVED");
+    const pendingDeps = deps.filter((d) =>
+      d.status === "PENDING_CONFIRMATION" || d.status === "STK_PUSH_SENT" || d.status === "CALLBACK_RECEIVED"
+    );
     const verifiedDepsSum = deps
       .filter((d) => d.status === "VERIFIED_CREDITED")
       .reduce((sum, d) => sum + d.amountKes, 0);

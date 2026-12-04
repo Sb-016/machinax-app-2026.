@@ -54,9 +54,9 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk, uses v5 network-first JS/config, and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v6 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
-  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v5"'));
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v6"'));
   assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
@@ -131,12 +131,23 @@ test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL block
     assert.ok(sql.includes(`alter table ${tbl} enable row level security`), `Missing RLS on ${tbl}`);
   }
   assert.ok(!sql.includes("Wanjiku Kamau"));
+  assert.ok(!/daraja/i.test(sql), "Daraja references should be removed from schema.sql");
+  assert.ok(sql.includes("0748185616"));
   assert.ok(sql.includes("payment_gateway_configured boolean not null default false"));
   assert.ok(!sql.includes("$$"), "Use explicit $sql$/$fn$ dollar-quote delimiters instead of $$");
 
   const fnRegex = /create\s+or\s+replace\s+function\s+(public\.\w+)\s*\([\s\S]*?\)\s*returns[\s\S]*?language\s+(sql|plpgsql)[\s\S]*?as\s+(\$(?:sql|fn)\$)([\s\S]*?)\3\s*;/gi;
   const fns = [...sql.matchAll(fnRegex)];
-  assert.equal(fns.length, 13, "Expected all 13 database functions to match balanced $sql$/$fn$ delimiters");
+  assert.equal(fns.length, 17, "Expected all 17 database functions to match balanced $sql$/$fn$ delimiters");
+  const fnNames = new Set(fns.map((f) => f[1]));
+  for (const requiredFn of [
+    "public.submit_manual_deposit",
+    "public.admin_approve_deposit",
+    "public.admin_reject_deposit",
+    "public.admin_update_user_balance"
+  ]) {
+    assert.ok(fnNames.has(requiredFn), `Missing RPC ${requiredFn}`);
+  }
 
   let totalRaiseCount = 0;
   for (const [, fnName, lang, delim, body] of fns) {
@@ -293,7 +304,60 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
       updateUser: async () => ({ data: {}, error: null })
     },
     from: (tbl) => makeQuery(tbl),
-    rpc: async () => ({ data: null, error: null })
+    rpc: async (name, args) => {
+      if (name === "submit_manual_deposit") {
+        const depId = `dep_${tables.deposits.length + 1}`;
+        tables.deposits.push({
+          id: depId,
+          user_id: activeSessionUser.id,
+          mpesa_phone: args.p_phone,
+          amount_kes: args.p_amount,
+          checkout_request_id: `MPESA-${args.p_mpesa_code}`,
+          mpesa_receipt_number: args.p_mpesa_code,
+          status: "PENDING_CONFIRMATION",
+          failure_reason: "",
+          admin_note: "",
+          created_at: new Date().toISOString()
+        });
+        return { data: depId, error: null };
+      }
+      if (name === "admin_approve_deposit") {
+        const dep = tables.deposits.find((d) => d.id === args.p_deposit_id);
+        const w = tables.wallets.find((row) => row.user_id === dep.user_id);
+        const credit = args.p_credit_amount ?? dep.amount_kes;
+        w.available_balance_kes += credit;
+        w.verified_deposits_kes += credit;
+        dep.status = "VERIFIED_CREDITED";
+        dep.admin_note = args.p_note || "";
+        return { data: w.available_balance_kes, error: null };
+      }
+      if (name === "admin_reject_deposit") {
+        const dep = tables.deposits.find((d) => d.id === args.p_deposit_id);
+        dep.status = "REJECTED";
+        dep.failure_reason = args.p_reason;
+        return { data: null, error: null };
+      }
+      if (name === "admin_update_user_balance") {
+        const w = tables.wallets.find((row) => row.user_id === args.p_target_user_id);
+        w.available_balance_kes = args.p_new_available_balance;
+        return { data: w.available_balance_kes, error: null };
+      }
+      if (name === "request_withdrawal") {
+        const wdId = `wd_${tables.withdrawals.length + 1}`;
+        tables.withdrawals.push({
+          id: wdId,
+          user_id: activeSessionUser.id,
+          mpesa_phone: args.p_phone,
+          amount_kes: args.p_amount,
+          status: "PENDING_APPROVAL",
+          idempotency_key: args.p_idempotency_key,
+          scheduled_window: "Tuesday & Friday Payout Window",
+          requested_at: new Date().toISOString()
+        });
+        return { data: wdId, error: null };
+      }
+      return { data: null, error: null };
+    }
   };
 
   repository.setClientForTesting(mockSupabase, true);
@@ -311,7 +375,19 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   assert.equal(user.role, "member");
   assert.equal(repository.getCurrentAdmin(), null);
 
-  await assert.rejects(() => repository.requestWithdrawal(500, "0711223344", "IDEMP_1"), /not configured/);
+  // Member submits manual M-Pesa deposit after sending to 0748185616
+  const code = await repository.submitManualDeposit({
+    amountKes: 500,
+    phone: "0711223344",
+    mpesaCode: "uck8912xyz"
+  });
+  assert.equal(code, "UCK8912XYZ");
+  assert.equal(repository.state.deposits[0].status, "PENDING_CONFIRMATION");
+  // Wallet remains KSh 0 until Admin approves
+  assert.equal(repository.getCurrentUser().availableBalanceKes, 0);
+
+  await repository.requestWithdrawal(500, "0711223344", "IDEMP_1");
+  assert.equal(repository.state.withdrawals[0].status, "PENDING_APPROVAL");
 
   await repository.logoutMember();
   assert.equal(repository.getCurrentUser(), null);
@@ -348,7 +424,33 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   const admin = await repository.verifyAdminOtp("amina@example.co.ke", "123456");
   assert.equal(admin.role, "super_admin");
 
+  // Admin approves manual M-Pesa deposit & updates balance manually
+  const approvedBal = await repository.approveDeposit(repository.state.deposits[0].id, {
+    creditAmountKes: 500,
+    note: "Verified M-Pesa SMS"
+  });
+  assert.equal(approvedBal, 500);
+  assert.equal(repository.getCurrentUser().availableBalanceKes, 500);
+
+  const manualBal = await repository.adminUpdateUserBalance({
+    targetUserId: admin.id,
+    newBalanceKes: 1250,
+    reason: "Manual M-Pesa adjustment"
+  });
+  assert.equal(manualBal, 1250);
+  assert.equal(repository.getCurrentUser().availableBalanceKes, 1250);
+
   const metrics = repository.getAdminMetrics();
+  const depositHtml = renderDepositScreen({ state: repository.state, user: admin });
+  assert.ok(depositHtml.includes("0748185616"));
+  assert.ok(depositHtml.includes("form-manual-deposit"));
+  assert.ok(!/daraja/i.test(depositHtml));
+
+  const treasuryHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "treasury" });
+  assert.ok(treasuryHtml.includes("0748185616"));
+  assert.ok(treasuryHtml.includes("form-admin-update-balance"));
+  assert.ok(!/daraja/i.test(treasuryHtml));
+
   for (const html of [
     renderHomeScreen({ state: repository.state, user: admin, canInstall: false, isStandalone: true }),
     renderMarketplaceScreen({ state: repository.state }),
@@ -357,7 +459,7 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
     renderCalculatorScreen({ state: repository.state, calcPrice: "200", calcPayout: "300", calcDays: "12" }),
     renderMyMachinesScreen({ state: repository.state, user: admin, tab: "active" }),
     renderWalletScreen({ state: repository.state, user: admin }),
-    renderDepositScreen({ state: repository.state, user: admin }),
+    depositHtml,
     renderWithdrawScreen({ state: repository.state, user: admin, idempotencyKey: "IDEMP_X" }),
     renderProfileScreen({ state: repository.state, user: admin, isStandalone: false, canInstall: true }),
     renderReferralsScreen({ state: repository.state, user: admin }),
@@ -367,7 +469,8 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
     renderSecurityScreen({ user: admin }),
     renderTransactionsScreen({ state: repository.state, user: admin }),
     renderLegalScreen(),
-    renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "overview" })
+    renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "overview" }),
+    treasuryHtml
   ]) {
     assert.ok(typeof html === "string" && html.length > 100);
   }

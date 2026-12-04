@@ -120,7 +120,7 @@ create table if not exists public.transactions (
 
 create index if not exists idx_transactions_user on public.transactions(user_id, created_at desc);
 
--- 7. M-PESA DEPOSITS (Populated only by verified server webhook / Edge Function)
+-- 7. M-PESA DEPOSITS (Submitted by member via Send Money 0748185616; credited only on admin approval)
 create table if not exists public.deposits (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles(id) on delete cascade,
@@ -129,12 +129,16 @@ create table if not exists public.deposits (
   checkout_request_id text unique,
   merchant_request_id text,
   mpesa_receipt_number text unique,
-  status text not null default 'STK_PUSH_SENT',
+  status text not null default 'PENDING_CONFIRMATION',
   failure_reason text not null default '',
+  admin_note text not null default '',
   created_at timestamptz not null default now(),
   verified_at timestamptz,
   verified_by uuid references public.profiles(id)
 );
+
+alter table public.deposits alter column status set default 'PENDING_CONFIRMATION';
+alter table public.deposits add column if not exists admin_note text not null default '';
 
 create index if not exists idx_deposits_user on public.deposits(user_id, created_at desc);
 
@@ -373,7 +377,7 @@ begin
   values (
     new.id,
     'Welcome to MACHINAX',
-    'Account ' || v_member_id || ' is active with a KSh 0.00 wallet balance. Live M-Pesa deposits require server Daraja configuration.',
+    'Account ' || v_member_id || ' is active with a KSh 0.00 wallet balance. Deposit via M-Pesa Send Money to 0748185616 and submit your M-Pesa confirmation code for admin approval.',
     'ONBOARDING'
   );
 
@@ -520,9 +524,6 @@ begin
   end if;
 
   select * into v_cfg from public.platform_config where id = 1;
-  if not v_cfg.payment_gateway_configured then
-    raise exception 'Withdrawals are disabled until Safaricom Daraja payment gateway is configured on the server.';
-  end if;
 
   select * into v_profile from public.profiles where id = v_uid;
   if v_profile.is_suspended then
@@ -604,7 +605,7 @@ begin
 
   update public.withdrawals
   set status = 'APPROVED',
-      admin_note = 'Approved for M-Pesa B2C disbursement',
+      admin_note = 'Approved for manual M-Pesa disbursement',
       processed_at = now(),
       processed_by = v_uid
   where id = p_wd_id;
@@ -679,12 +680,8 @@ begin
   if not public.is_finance_admin() then
     raise exception 'Finance or Super Admin role required.';
   end if;
-  select * into v_cfg from public.platform_config where id = 1;
-  if not v_cfg.payment_gateway_configured then
-    raise exception 'Cannot mark B2C payout paid while payment gateway is unconfigured.';
-  end if;
   if length(trim(coalesce(p_receipt, ''))) < 5 then
-    raise exception 'Valid B2C receipt required.';
+    raise exception 'Valid M-Pesa receipt code required.';
   end if;
 
   select * into v_wd from public.withdrawals where id = p_wd_id for update;
@@ -710,12 +707,314 @@ begin
     user_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
   ) values (
     v_wd.user_id, 'WITHDRAWAL_PAID', v_wd.amount_kes, v_bal, 'COMPLETED', upper(trim(p_receipt)),
-    'Verified M-Pesa B2C payout completed',
+    'Verified manual M-Pesa payout completed',
     encode(digest(p_wd_id::text || '|PAID|' || upper(trim(p_receipt)), 'sha256'), 'hex')
   );
 
   insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
-  values (v_uid, public.current_user_role(), 'WITHDRAWAL_PAID', p_wd_id::text, 'B2C ' || upper(trim(p_receipt)), encode(digest(p_wd_id::text || '|PAID', 'sha256'), 'hex'));
+  values (v_uid, public.current_user_role(), 'WITHDRAWAL_PAID', p_wd_id::text, 'M-Pesa ' || upper(trim(p_receipt)), encode(digest(p_wd_id::text || '|PAID', 'sha256'), 'hex'));
+end;
+$fn$;
+
+create or replace function public.submit_manual_deposit(
+  p_amount numeric,
+  p_phone text,
+  p_mpesa_code text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid uuid := auth.uid();
+  v_profile public.profiles%rowtype;
+  v_code text;
+  v_phone text;
+  v_amount numeric(14,2);
+  v_dep_id uuid;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required.';
+  end if;
+
+  select * into v_profile from public.profiles where id = v_uid;
+  if not found then
+    raise exception 'Member profile not found.';
+  end if;
+  if v_profile.is_suspended then
+    raise exception 'Account is suspended.';
+  end if;
+
+  v_amount := round(coalesce(p_amount, 0), 2);
+  if v_amount < 10 then
+    raise exception 'Minimum deposit amount is KSh 10.';
+  end if;
+
+  v_phone := trim(coalesce(p_phone, ''));
+  if length(v_phone) < 9 then
+    raise exception 'Enter the M-Pesa phone number used to send the money.';
+  end if;
+
+  v_code := upper(regexp_replace(trim(coalesce(p_mpesa_code, '')), '\s+', '', 'g'));
+  if length(v_code) < 6 or length(v_code) > 20 or not (v_code ~ '^[A-Z0-9]+$') then
+    raise exception 'Enter a valid M-Pesa confirmation code (6-20 letters and numbers).';
+  end if;
+
+  if exists (select 1 from public.deposits where mpesa_receipt_number = v_code) then
+    raise exception 'M-Pesa confirmation code % has already been submitted.', v_code;
+  end if;
+
+  insert into public.deposits (
+    user_id, mpesa_phone, amount_kes, checkout_request_id, mpesa_receipt_number, status
+  ) values (
+    v_uid, v_phone, v_amount, 'MPESA-' || v_code, v_code, 'PENDING_CONFIRMATION'
+  ) returning id into v_dep_id;
+
+  insert into public.notifications (user_id, title, message, category)
+  values (
+    v_uid,
+    'Deposit Submitted for Confirmation',
+    'Your M-Pesa code ' || v_code || ' for KSh ' || v_amount || ' sent to 0748185616 has been received and is waiting for admin approval.',
+    'DEPOSIT'
+  );
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (
+    v_uid,
+    coalesce(v_profile.role, 'member'),
+    'DEPOSIT_SUBMITTED',
+    v_dep_id::text,
+    'Submitted manual M-Pesa deposit ' || v_code || ' for KSh ' || v_amount,
+    encode(digest(v_dep_id::text || '|SUBMITTED|' || v_code, 'sha256'), 'hex')
+  );
+
+  return v_dep_id;
+end;
+$fn$;
+
+create or replace function public.admin_approve_deposit(
+  p_deposit_id uuid,
+  p_credit_amount numeric default null,
+  p_note text default ''
+)
+returns numeric
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid uuid := auth.uid();
+  v_dep public.deposits%rowtype;
+  v_credit numeric(14,2);
+  v_new_bal numeric(14,2);
+  v_note text := trim(coalesce(p_note, ''));
+begin
+  if not public.is_finance_admin() then
+    raise exception 'Finance or Super Admin role required.';
+  end if;
+
+  select * into v_dep from public.deposits where id = p_deposit_id for update;
+  if not found then
+    raise exception 'Deposit record not found.';
+  end if;
+  if v_dep.status = 'VERIFIED_CREDITED' then
+    raise exception 'This deposit has already been approved and credited.';
+  end if;
+  if v_dep.status = 'REJECTED' then
+    raise exception 'Rejected deposits cannot be approved.';
+  end if;
+
+  v_credit := round(coalesce(p_credit_amount, v_dep.amount_kes), 2);
+  if v_credit <= 0 then
+    raise exception 'Credit amount must be greater than zero.';
+  end if;
+
+  update public.wallets
+  set available_balance_kes = available_balance_kes + v_credit,
+      verified_deposits_kes = verified_deposits_kes + v_credit,
+      updated_at = now()
+  where user_id = v_dep.user_id
+  returning available_balance_kes into v_new_bal;
+
+  if not found then
+    raise exception 'Member wallet not found.';
+  end if;
+
+  update public.deposits
+  set status = 'VERIFIED_CREDITED',
+      amount_kes = v_credit,
+      admin_note = v_note,
+      verified_at = now(),
+      verified_by = v_uid
+  where id = p_deposit_id;
+
+  insert into public.transactions (
+    user_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
+  ) values (
+    v_dep.user_id,
+    'DEPOSIT',
+    v_credit,
+    v_new_bal,
+    'VERIFIED',
+    coalesce(nullif(v_dep.mpesa_receipt_number, ''), v_dep.id::text),
+    'Admin verified M-Pesa deposit (' || coalesce(nullif(v_dep.mpesa_receipt_number, ''), 'MANUAL') || ')' || case when v_note <> '' then ' • ' || v_note else '' end,
+    encode(digest(p_deposit_id::text || '|VERIFIED|' || v_credit::text || '|' || coalesce(v_dep.mpesa_receipt_number, ''), 'sha256'), 'hex')
+  );
+
+  insert into public.notifications (user_id, title, message, category)
+  values (
+    v_dep.user_id,
+    'Deposit Approved & Balance Updated',
+    'Your M-Pesa deposit (' || coalesce(nullif(v_dep.mpesa_receipt_number, ''), 'MANUAL') || ') of KSh ' || v_credit || ' was approved by admin. Available balance: KSh ' || v_new_bal || '.',
+    'DEPOSIT'
+  );
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (
+    v_uid,
+    public.current_user_role(),
+    'DEPOSIT_APPROVED',
+    p_deposit_id::text,
+    'Approved deposit ' || coalesce(v_dep.mpesa_receipt_number, p_deposit_id::text) || ' for KSh ' || v_credit,
+    encode(digest(p_deposit_id::text || '|APPROVED|' || v_credit::text, 'sha256'), 'hex')
+  );
+
+  return v_new_bal;
+end;
+$fn$;
+
+create or replace function public.admin_reject_deposit(
+  p_deposit_id uuid,
+  p_reason text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid uuid := auth.uid();
+  v_dep public.deposits%rowtype;
+  v_reason text := trim(coalesce(p_reason, ''));
+begin
+  if not public.is_finance_admin() then
+    raise exception 'Finance or Super Admin role required.';
+  end if;
+  if length(v_reason) < 4 then
+    raise exception 'Provide a rejection reason (min 4 chars).';
+  end if;
+
+  select * into v_dep from public.deposits where id = p_deposit_id for update;
+  if not found then
+    raise exception 'Deposit record not found.';
+  end if;
+  if v_dep.status in ('VERIFIED_CREDITED', 'REJECTED') then
+    raise exception 'Cannot reject an already finalized deposit.';
+  end if;
+
+  update public.deposits
+  set status = 'REJECTED',
+      failure_reason = v_reason,
+      verified_at = now(),
+      verified_by = v_uid
+  where id = p_deposit_id;
+
+  insert into public.notifications (user_id, title, message, category)
+  values (
+    v_dep.user_id,
+    'M-Pesa Deposit Rejected',
+    'Your M-Pesa deposit submission (' || coalesce(nullif(v_dep.mpesa_receipt_number, ''), v_dep.id::text) || ') was rejected: ' || v_reason,
+    'DEPOSIT'
+  );
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (
+    v_uid,
+    public.current_user_role(),
+    'DEPOSIT_REJECTED',
+    p_deposit_id::text,
+    v_reason,
+    encode(digest(p_deposit_id::text || '|REJECTED|' || v_reason, 'sha256'), 'hex')
+  );
+end;
+$fn$;
+
+create or replace function public.admin_update_user_balance(
+  p_target_user_id uuid,
+  p_new_available_balance numeric,
+  p_reason text
+)
+returns numeric
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid uuid := auth.uid();
+  v_wallet public.wallets%rowtype;
+  v_new_bal numeric(14,2);
+  v_delta numeric(14,2);
+  v_reason text := trim(coalesce(p_reason, ''));
+begin
+  if not public.is_finance_admin() then
+    raise exception 'Finance or Super Admin role required.';
+  end if;
+  if p_new_available_balance is null or p_new_available_balance < 0 then
+    raise exception 'New available balance must be KSh 0 or greater.';
+  end if;
+  if length(v_reason) < 4 then
+    raise exception 'Enter a clear reason or M-Pesa reference (min 4 chars).';
+  end if;
+
+  select * into v_wallet from public.wallets where user_id = p_target_user_id for update;
+  if not found then
+    raise exception 'Target member wallet not found.';
+  end if;
+
+  v_new_bal := round(p_new_available_balance, 2);
+  v_delta := v_new_bal - v_wallet.available_balance_kes;
+
+  update public.wallets
+  set available_balance_kes = v_new_bal,
+      verified_deposits_kes = case when v_delta > 0 then verified_deposits_kes + v_delta else verified_deposits_kes end,
+      updated_at = now()
+  where user_id = p_target_user_id;
+
+  if v_delta <> 0 then
+    insert into public.transactions (
+      user_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
+    ) values (
+      p_target_user_id,
+      case when v_delta > 0 then 'ADMIN_BALANCE_CREDIT' else 'ADMIN_BALANCE_DEBIT' end,
+      abs(v_delta),
+      v_new_bal,
+      'VERIFIED',
+      'BAL-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
+      'Manual admin balance update: ' || v_reason,
+      encode(digest(p_target_user_id::text || '|' || v_new_bal::text || '|' || now()::text, 'sha256'), 'hex')
+    );
+  end if;
+
+  insert into public.notifications (user_id, title, message, category)
+  values (
+    p_target_user_id,
+    'Account Balance Updated',
+    'Admin updated your available wallet balance from KSh ' || v_wallet.available_balance_kes || ' to KSh ' || v_new_bal || '. Note: ' || v_reason,
+    'WALLET'
+  );
+
+  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
+  values (
+    v_uid,
+    public.current_user_role(),
+    'ADMIN_BALANCE_UPDATED',
+    p_target_user_id::text,
+    'Balance changed from KSh ' || v_wallet.available_balance_kes || ' to KSh ' || v_new_bal || ' (' || v_reason || ')',
+    encode(digest(p_target_user_id::text || '|BAL|' || v_new_bal::text, 'sha256'), 'hex')
+  );
+
+  return v_new_bal;
 end;
 $fn$;
 

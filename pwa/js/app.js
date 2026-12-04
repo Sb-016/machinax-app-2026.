@@ -1,4 +1,5 @@
 import { repository } from "./repository.js";
+import { MPESA_DEPOSIT_PHONE } from "./seed.js";
 import {
   calculateEarningsBreakdown,
   escapeHtml,
@@ -176,18 +177,97 @@ function renderModalHtml() {
       <div class="modal-backdrop" data-action="close-modal">
         <div class="modal-card col">
           <div class="row-between">
-            <div class="display-title">Mark B2C Paid</div>
+            <div class="display-title">Mark M-Pesa Paid</div>
             <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
           </div>
           <div class="text-xs text-sage">
-            Enter the verified M-Pesa B2C transaction receipt code from Safaricom before marking this payout completed.
+            Enter the M-Pesa transaction receipt code after sending the payout to the member.
           </div>
           <form id="form-admin-paid-wd" data-id="${escapeHtml(ui.modal.id)}" class="col">
             <div class="field">
-              <label for="b2c-receipt">Verified M-Pesa B2C Receipt Code</label>
-              <input id="b2c-receipt" name="receipt" class="input" required minlength="5" placeholder="e.g. UCK8912XYZ" />
+              <label for="mpesa-payout-receipt">M-Pesa Receipt Code</label>
+              <input id="mpesa-payout-receipt" name="receipt" class="input mono" style="text-transform:uppercase;" required minlength="5" placeholder="e.g. UCK8912XYZ" />
             </div>
             <button type="submit" class="btn btn-primary btn-full">Confirm Payout Completed</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+  if (ui.modal.type === "approve-dep") {
+    const dep = repository.state.deposits.find((d) => d.id === ui.modal.id);
+    if (!dep) return "";
+    return `
+      <div class="modal-backdrop" data-action="close-modal">
+        <div class="modal-card col">
+          <div class="row-between">
+            <div class="display-title">Approve M-Pesa Deposit</div>
+            <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
+          </div>
+          <div class="text-xs text-sage">
+            Confirm you received M-Pesa code <strong class="mono text-neon">${escapeHtml(dep.mpesaReceiptNumber)}</strong> from <strong>${escapeHtml(dep.userName)}</strong> on ${MPESA_DEPOSIT_PHONE}. Approving will credit the member's wallet balance.
+          </div>
+          <form id="form-admin-approve-dep" data-id="${escapeHtml(dep.id)}" class="col">
+            <div class="field">
+              <label for="dep-credit-amount">Amount to Credit to Wallet (KSh)</label>
+              <input id="dep-credit-amount" name="creditAmountKes" type="number" min="10" step="0.01" class="input" required value="${dep.amountKes}" />
+            </div>
+            <div class="field">
+              <label for="dep-approve-note">Admin Confirmation Note (optional)</label>
+              <input id="dep-approve-note" name="note" class="input" placeholder="e.g. Confirmed via M-Pesa SMS" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Approve &amp; Update Balance</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+  if (ui.modal.type === "reject-dep") {
+    return `
+      <div class="modal-backdrop" data-action="close-modal">
+        <div class="modal-card col">
+          <div class="row-between">
+            <div class="display-title">Reject M-Pesa Deposit</div>
+            <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
+          </div>
+          <div class="text-xs text-sage">
+            Reject unverified or invalid M-Pesa confirmation codes without crediting the wallet.
+          </div>
+          <form id="form-admin-reject-dep" data-id="${escapeHtml(ui.modal.id)}" class="col">
+            <div class="field">
+              <label for="dep-reject-reason">Rejection Reason (min 4 chars)</label>
+              <input id="dep-reject-reason" name="reason" class="input" required minlength="4" placeholder="e.g. M-Pesa code not found on 0748185616" />
+            </div>
+            <button type="submit" class="btn btn-danger btn-full">Confirm Deposit Rejection</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+  if (ui.modal.type === "update-balance") {
+    const member = repository.state.users.find((u) => u.id === ui.modal.id);
+    if (!member) return "";
+    return `
+      <div class="modal-backdrop" data-action="close-modal">
+        <div class="modal-card col">
+          <div class="row-between">
+            <div class="display-title">Update Member Balance</div>
+            <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
+          </div>
+          <div class="text-xs text-sage">
+            <strong>${escapeHtml(member.fullName)}</strong> (${escapeHtml(member.memberId)})<br/>
+            Current Available Balance: <span class="mono text-neon fw-bold">${escapeHtml(formatKes(member.availableBalanceKes))}</span>
+          </div>
+          <form id="form-admin-modal-balance" data-id="${escapeHtml(member.id)}" class="col">
+            <div class="field">
+              <label for="modal-new-balance">New Available Balance (KSh)</label>
+              <input id="modal-new-balance" name="newBalanceKes" type="number" min="0" step="0.01" class="input" required value="${member.availableBalanceKes}" />
+            </div>
+            <div class="field">
+              <label for="modal-balance-reason">Reason / M-Pesa Reference</label>
+              <input id="modal-balance-reason" name="reason" class="input" required minlength="4" placeholder="e.g. Confirmed M-Pesa deposit UCK8912XYZ" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Save Balance Update</button>
           </form>
         </div>
       </div>
@@ -447,6 +527,15 @@ function attachGlobalEvents() {
           ui.txFilter = target.dataset.filter;
           renderApp();
           break;
+        case "copy-mpesa-number": {
+          try {
+            await navigator.clipboard?.writeText(MPESA_DEPOSIT_PHONE);
+            showToast(`Copied M-Pesa number: ${MPESA_DEPOSIT_PHONE}`);
+          } catch {
+            showToast(`Send M-Pesa to: ${MPESA_DEPOSIT_PHONE}`);
+          }
+          break;
+        }
         case "copy-ref": {
           const link = `${window.location.origin}${window.location.pathname}?ref=${encodeURIComponent(target.dataset.code)}`;
           await navigator.clipboard?.writeText(link);
@@ -496,9 +585,21 @@ function attachGlobalEvents() {
           showToast(msg);
           break;
         }
+        case "admin-open-approve-dep":
+          ui.modal = { type: "approve-dep", id: target.dataset.id };
+          renderApp();
+          break;
+        case "admin-open-reject-dep":
+          ui.modal = { type: "reject-dep", id: target.dataset.id };
+          renderApp();
+          break;
+        case "admin-open-update-balance":
+          ui.modal = { type: "update-balance", id: target.dataset.id };
+          renderApp();
+          break;
         case "admin-approve-wd":
           await repository.approveWithdrawal(target.dataset.id);
-          showToast("Withdrawal approved for B2C queue.");
+          showToast("Withdrawal approved for M-Pesa payout queue.");
           break;
         case "admin-open-reject-wd":
           ui.modal = { type: "reject-wd", id: target.dataset.id };
@@ -611,6 +712,14 @@ function attachGlobalEvents() {
         ui.myMachinesTab = "active";
         showToast("Machine contract activated!");
         renderApp();
+      } else if (form.id === "form-manual-deposit") {
+        const code = await repository.submitManualDeposit({
+          amountKes: data.get("amount"),
+          phone: data.get("phone"),
+          mpesaCode: data.get("mpesaCode")
+        });
+        form.reset();
+        showToast(`M-Pesa code ${code} submitted! Waiting for admin confirmation.`);
       } else if (form.id === "form-withdraw") {
         await repository.requestWithdrawal(
           data.get("amount"),
@@ -675,6 +784,36 @@ function attachGlobalEvents() {
       } else if (form.dataset.form === "admin-reply-ticket") {
         await repository.replySupportTicket(form.dataset.id, data.get("reply"), true);
         showToast("Ticket replied and resolved.");
+      } else if (form.id === "form-admin-approve-dep") {
+        const newBal = await repository.approveDeposit(form.dataset.id, {
+          creditAmountKes: data.get("creditAmountKes"),
+          note: data.get("note")
+        });
+        ui.modal = null;
+        showToast(`Deposit approved! Member balance updated to ${formatKes(newBal)}.`);
+        renderApp();
+      } else if (form.id === "form-admin-reject-dep") {
+        await repository.rejectDeposit(form.dataset.id, data.get("reason"));
+        ui.modal = null;
+        showToast("M-Pesa deposit rejected.");
+        renderApp();
+      } else if (form.id === "form-admin-update-balance") {
+        const updatedBal = await repository.adminUpdateUserBalance({
+          targetUserId: data.get("targetUserId"),
+          newBalanceKes: data.get("newBalanceKes"),
+          reason: data.get("reason")
+        });
+        form.reset();
+        showToast(`Member balance updated to ${formatKes(updatedBal)}.`);
+      } else if (form.id === "form-admin-modal-balance") {
+        const updatedBal = await repository.adminUpdateUserBalance({
+          targetUserId: form.dataset.id,
+          newBalanceKes: data.get("newBalanceKes"),
+          reason: data.get("reason")
+        });
+        ui.modal = null;
+        showToast(`Member balance updated to ${formatKes(updatedBal)}.`);
+        renderApp();
       } else if (form.id === "form-admin-reject-wd") {
         await repository.rejectWithdrawal(form.dataset.id, data.get("reason"));
         ui.modal = null;
@@ -683,7 +822,7 @@ function attachGlobalEvents() {
       } else if (form.id === "form-admin-paid-wd") {
         await repository.markWithdrawalPaid(form.dataset.id, data.get("receipt"));
         ui.modal = null;
-        showToast("Withdrawal marked PAID with B2C receipt.");
+        showToast("Withdrawal marked PAID with M-Pesa receipt.");
         renderApp();
       }
     } catch (err) {

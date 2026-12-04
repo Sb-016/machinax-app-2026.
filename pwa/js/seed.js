@@ -7,6 +7,8 @@ export const MACHINE_CATEGORIES = [
   { id: "ENTERPRISE", label: "Enterprise" }
 ];
 
+export const MPESA_DEPOSIT_PHONE = "0748185616";
+
 export const ADMIN_ROLES = [
   { id: "super_admin", label: "Super Admin" },
   { id: "finance_admin", label: "Finance Admin" },
