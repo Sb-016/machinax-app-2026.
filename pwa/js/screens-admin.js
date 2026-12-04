@@ -13,14 +13,14 @@ import {
   transactionCardHtml
 } from "./illustrations.js";
 
-export function renderAdminLoginScreen({ user, supabaseConfigured }) {
+export function renderAdminLoginScreen({ user, supabaseConfigured, adminOtpEmail = "" }) {
   return `
     <div class="topbar">
       <div class="topbar-left">
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">Admin Governance Portal</div>
-          <div class="topbar-sub">Supabase Role-Based Access Control (RLS Enforced)</div>
+          <div class="topbar-sub">Direct Role-Based Access Control (No Admin Password)</div>
         </div>
       </div>
     </div>
@@ -47,25 +47,42 @@ export function renderAdminLoginScreen({ user, supabaseConfigured }) {
       ` : `
         <div class="card highlighted col">
           <div class="row-between">
-            <div class="display-title">Administrator Sign In</div>
-            ${pillHtml("RBAC LOCK", "amber")}
+            <div class="display-title">Direct Admin Sign In</div>
+            ${pillHtml("PASSWORDLESS", "neon")}
           </div>
           <div class="text-xs text-sage">
-            Sign in with a registered Supabase account that has been assigned an Admin role in PostgreSQL (<span class="mono">profiles.role</span>). No hardcoded passwords or visitor admin claims exist.
+            No admin password required. Enter your DB-assigned Admin email to receive a direct sign-in link &amp; 6-digit OTP, or sign in normally on the Member tab for instant Admin Desk access.
           </div>
-          <form id="form-admin-login" class="col" style="margin-top:6px;">
-            <div class="field">
-              <label for="adm-email">Admin Email</label>
-              <input id="adm-email" name="email" type="email" class="input" required />
+
+          ${adminOtpEmail ? `
+            <div class="card col" style="background:var(--bg-forest-deep);">
+              <div class="text-xs text-neon fw-bold">OTP / Direct Link Sent</div>
+              <div class="text-xs text-sage">
+                Check <strong>${escapeHtml(adminOtpEmail)}</strong>. Tap the sign-in link in your email or enter the 6-digit OTP below:
+              </div>
+              <form id="form-admin-verify-otp" class="col" style="margin-top:4px;">
+                <input type="hidden" name="email" value="${escapeHtml(adminOtpEmail)}" />
+                <div class="field">
+                  <label for="adm-otp">6-Digit Email OTP</label>
+                  <input id="adm-otp" name="token" inputmode="numeric" autocomplete="one-time-code" class="input mono" required minlength="6" maxlength="10" placeholder="123456" />
+                </div>
+                <button type="submit" class="btn btn-primary btn-full">
+                  Verify OTP &amp; Open Admin Console
+                </button>
+              </form>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="admin-reset-otp">Use Different Admin Email</button>
             </div>
-            <div class="field">
-              <label for="adm-pwd">Password</label>
-              <input id="adm-pwd" name="password" type="password" class="input" required />
-            </div>
-            <button type="submit" class="btn btn-primary btn-full">
-              Sign In to Admin Console
-            </button>
-          </form>
+          ` : `
+            <form id="form-admin-send-otp" class="col" style="margin-top:6px;">
+              <div class="field">
+                <label for="adm-email">Registered Admin Email</label>
+                <input id="adm-email" name="email" type="email" class="input" required placeholder="admin@example.co.ke" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-full">
+                Send Direct Admin Sign-In Link / OTP
+              </button>
+            </form>
+          `}
         </div>
       `}
     </div>

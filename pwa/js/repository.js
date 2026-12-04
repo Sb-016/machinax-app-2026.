@@ -489,18 +489,128 @@ export class MachinaxSupabaseRepository {
   async loginAdmin(email, password) {
     const user = await this.loginUser(email, password);
     if (!ADMIN_ROLE_SET.has(user.role)) {
+      await this.client?.auth.signOut().catch(() => {});
+      await this.refresh();
       throw new Error("Access denied: this account does not hold an Admin role. Assign roles in Supabase SQL Editor.");
     }
     return user;
   }
 
-  async recoverPassword(email) {
+  async sendAdminOtp(email) {
+    const client = await this.ensureClient();
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!isValidEmail(cleanEmail)) {
+      throw new Error("Enter a valid registered Admin email address.");
+    }
+    const redirectUrl = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}#admin` : undefined;
+    const res = await client.auth.signInWithOtp({
+      email: cleanEmail,
+      options: {
+        shouldCreateUser: false,
+        emailRedirectTo: redirectUrl
+      }
+    });
+    assertOk(res, "Unable to send Admin sign-in OTP.");
+    return cleanEmail;
+  }
+
+  async verifyAdminOtp(email, token) {
+    const client = await this.ensureClient();
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const cleanToken = String(token || "").trim();
+    if (!isValidEmail(cleanEmail)) {
+      throw new Error("Enter your Admin email address.");
+    }
+    if (cleanToken.length < 6) {
+      throw new Error("Enter the 6-digit OTP code sent to your email.");
+    }
+    const res = await client.auth.verifyOtp({
+      email: cleanEmail,
+      token: cleanToken,
+      type: "email"
+    });
+    assertOk(res, "Invalid or expired OTP code.");
+    await this.refresh();
+    const user = this.state.currentUser;
+    if (!user) {
+      throw new Error("Account is suspended or profile unavailable.");
+    }
+    if (!ADMIN_ROLE_SET.has(user.role)) {
+      await client.auth.signOut().catch(() => {});
+      await this.refresh();
+      throw new Error("Access denied: this account does not hold an Admin role. Assign roles in Supabase SQL Editor.");
+    }
+    return user;
+  }
+
+  async sendPasswordResetOtpByEmail(email) {
     const client = await this.ensureClient();
     const cleanEmail = String(email || "").trim().toLowerCase();
     if (!isValidEmail(cleanEmail)) throw new Error("Enter your registered email address.");
     const redirectUrl = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}` : undefined;
     const res = await client.auth.resetPasswordForEmail(cleanEmail, { redirectTo: redirectUrl });
-    assertOk(res, "Unable to send password reset email.");
+    assertOk(res, "Unable to send password reset OTP email.");
+    return cleanEmail;
+  }
+
+  async sendPasswordResetOtpByPhone(phone) {
+    const client = await this.ensureClient();
+    const normalizedPhone = normalizeKenyanPhone(phone);
+    if (!normalizedPhone) {
+      throw new Error("Enter a valid Kenyan phone number (07XX or +2547XX).");
+    }
+    const res = await client.auth.signInWithOtp({
+      phone: normalizedPhone,
+      options: {
+        shouldCreateUser: false
+      }
+    });
+    assertOk(res, "Unable to send SMS OTP. Confirm Phone/SMS provider is configured in Supabase Auth.");
+    return normalizedPhone;
+  }
+
+  async verifyResetOtpAndChangePassword({ channel, target, token, newPassword }) {
+    const client = await this.ensureClient();
+    const cleanToken = String(token || "").trim();
+    if (cleanToken.length < 6) {
+      throw new Error("Enter the 6-digit OTP code.");
+    }
+    if (String(newPassword || "").length < 8) {
+      throw new Error("New password must be at least 8 characters.");
+    }
+
+    if (channel === "phone") {
+      const normalizedPhone = normalizeKenyanPhone(target);
+      if (!normalizedPhone) {
+        throw new Error("Enter a valid Kenyan phone number (07XX or +2547XX).");
+      }
+      const verifyRes = await client.auth.verifyOtp({
+        phone: normalizedPhone,
+        token: cleanToken,
+        type: "sms"
+      });
+      assertOk(verifyRes, "Invalid or expired SMS OTP code.");
+    } else {
+      const cleanEmail = String(target || "").trim().toLowerCase();
+      if (!isValidEmail(cleanEmail)) {
+        throw new Error("Enter your registered email address.");
+      }
+      const verifyRes = await client.auth.verifyOtp({
+        email: cleanEmail,
+        token: cleanToken,
+        type: "recovery"
+      });
+      assertOk(verifyRes, "Invalid or expired email recovery OTP code.");
+    }
+
+    const updateRes = await client.auth.updateUser({ password: newPassword });
+    assertOk(updateRes, "OTP verified, but password update failed.");
+    await this.refresh();
+    return this.state.currentUser;
+  }
+
+  async recoverPassword(email) {
+    return this.sendPasswordResetOtpByEmail(email);
   }
 
   async completePasswordRecovery(newPassword) {

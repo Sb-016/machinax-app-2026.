@@ -42,6 +42,9 @@ const ui = {
   authTab: "login",
   emailNotice: "",
   recoveryMode: false,
+  recoverChannel: "email",
+  recoverTarget: "",
+  adminOtpEmail: "",
   marketCategory: "ALL",
   marketSearch: "",
   selectedMachineId: "MCH_01",
@@ -219,7 +222,9 @@ function renderApp() {
         canInstall,
         supabaseConfigured: state.supabaseConfigured,
         emailNotice: ui.emailNotice,
-        recoveryMode: ui.recoveryMode
+        recoveryMode: ui.recoveryMode,
+        recoverChannel: ui.recoverChannel,
+        recoverTarget: ui.recoverTarget
       });
       break;
     case "home":
@@ -288,7 +293,11 @@ function renderApp() {
             userSearch: ui.adminUserSearch,
             txSearch: ui.adminTxSearch
           })
-        : renderAdminLoginScreen({ user, supabaseConfigured: state.supabaseConfigured });
+        : renderAdminLoginScreen({
+            user,
+            supabaseConfigured: state.supabaseConfigured,
+            adminOtpEmail: ui.adminOtpEmail
+          });
       break;
     default:
       contentHtml = renderHomeScreen({ state, user, canInstall, isStandalone: ui.isStandalone });
@@ -376,12 +385,28 @@ function attachGlobalEvents() {
         case "auth-tab":
           ui.authTab = target.dataset.tab;
           ui.emailNotice = "";
+          ui.recoverTarget = "";
+          renderApp();
+          break;
+        case "recover-channel":
+          ui.recoverChannel = target.dataset.channel === "phone" ? "phone" : "email";
+          ui.recoverTarget = "";
+          renderApp();
+          break;
+        case "recover-reset-target":
+          ui.recoverTarget = "";
+          renderApp();
+          break;
+        case "admin-reset-otp":
+          ui.adminOtpEmail = "";
           renderApp();
           break;
         case "member-logout":
           await repository.logoutMember();
           ui.history = [];
           ui.recoveryMode = false;
+          ui.recoverTarget = "";
+          ui.adminOtpEmail = "";
           ui.route = "auth";
           showToast("Signed out safely.");
           renderApp();
@@ -511,12 +536,14 @@ function attachGlobalEvents() {
     const originalBtnText = submitBtn ? submitBtn.textContent : "";
     if (submitBtn) {
       submitBtn.disabled = true;
-      if (form.id === "form-login" || form.id === "form-admin-login") {
+      if (form.id === "form-login" || form.id === "form-admin-verify-otp") {
         submitBtn.textContent = "Signing in...";
       } else if (form.id === "form-register") {
         submitBtn.textContent = "Creating account...";
-      } else if (form.id === "form-recover") {
-        submitBtn.textContent = "Sending reset link...";
+      } else if (form.id === "form-recover" || form.id === "form-recover-phone" || form.id === "form-admin-send-otp") {
+        submitBtn.textContent = "Sending OTP...";
+      } else if (form.id === "form-verify-reset-otp") {
+        submitBtn.textContent = "Resetting password...";
       }
     }
 
@@ -546,10 +573,31 @@ function attachGlobalEvents() {
           renderApp();
         }
       } else if (form.id === "form-recover") {
-        await repository.recoverPassword(data.get("email"));
-        ui.authTab = "login";
-        ui.emailNotice = `If an account exists for ${data.get("email")}, a password reset email has been sent.`;
-        showToast("Password reset email requested.");
+        const cleanEmail = await repository.sendPasswordResetOtpByEmail(data.get("email"));
+        ui.recoverChannel = "email";
+        ui.recoverTarget = cleanEmail;
+        ui.emailNotice = `Password reset OTP & link sent to ${cleanEmail}.`;
+        showToast("Password reset OTP sent to email.");
+        renderApp();
+      } else if (form.id === "form-recover-phone") {
+        const normalizedPhone = await repository.sendPasswordResetOtpByPhone(data.get("phone"));
+        ui.recoverChannel = "phone";
+        ui.recoverTarget = normalizedPhone;
+        ui.emailNotice = `SMS OTP sent to ${normalizedPhone}. Enter the code below to set a new password.`;
+        showToast("SMS OTP sent to your phone.");
+        renderApp();
+      } else if (form.id === "form-verify-reset-otp") {
+        await repository.verifyResetOtpAndChangePassword({
+          channel: data.get("channel"),
+          target: data.get("target"),
+          token: data.get("token"),
+          newPassword: data.get("newPassword")
+        });
+        ui.recoverTarget = "";
+        ui.recoveryMode = false;
+        ui.emailNotice = "";
+        ui.route = "home";
+        showToast("Password reset successful! Signed in.");
         renderApp();
       } else if (form.id === "form-complete-recovery") {
         await repository.completePasswordRecovery(data.get("newPassword"));
@@ -585,9 +633,17 @@ function attachGlobalEvents() {
         await repository.submitSupportTicket(user.id, data.get("subject"), data.get("category"), data.get("message"));
         form.reset();
         showToast("Support ticket submitted.");
-      } else if (form.id === "form-admin-login") {
-        await repository.loginAdmin(data.get("email"), data.get("password"));
-        showToast("Signed in to Admin Console.");
+      } else if (form.id === "form-admin-send-otp") {
+        const cleanEmail = await repository.sendAdminOtp(data.get("email"));
+        ui.adminOtpEmail = cleanEmail;
+        showToast(`Admin sign-in link & OTP sent to ${cleanEmail}.`);
+        renderApp();
+      } else if (form.id === "form-admin-verify-otp") {
+        await repository.verifyAdminOtp(data.get("email"), data.get("token"));
+        ui.adminOtpEmail = "";
+        ui.route = "admin";
+        showToast("Signed in directly to Admin Console.");
+        renderApp();
       } else if (form.id === "form-admin-config") {
         await repository.updatePlatformConfig({
           minWithdrawalKes: Number(data.get("minWithdrawalKes")),

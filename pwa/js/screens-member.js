@@ -22,7 +22,9 @@ export function renderAuthScreen({
   canInstall = false,
   supabaseConfigured = false,
   emailNotice = "",
-  recoveryMode = false
+  recoveryMode = false,
+  recoverChannel = "email",
+  recoverTarget = ""
 }) {
   return `
     <div class="hero-backdrop"></div>
@@ -123,17 +125,61 @@ export function renderAuthScreen({
           ` : ""}
 
           ${authTab === "recover" ? `
-            <form id="form-recover" class="col" style="margin-top:8px;">
-              <div class="fw-bold">Password Recovery</div>
-              <div class="text-xs text-sage">We will email you a secure password reset link via Supabase Auth.</div>
-              <div class="field">
-                <label for="rec-email">Registered Email</label>
-                <input id="rec-email" name="email" type="email" class="input" required placeholder="you@example.co.ke" />
+            <div class="col" style="margin-top:8px;">
+              <div class="fw-bold">Reset Password via OTP</div>
+              <div class="text-xs text-sage">Receive a 6-digit OTP via Email or SMS (Phone SMS requires an SMS provider enabled in Supabase Auth).</div>
+              <div class="tabs">
+                <button type="button" class="tab-btn ${recoverChannel === "email" ? "active" : ""}" data-action="recover-channel" data-channel="email">Email OTP</button>
+                <button type="button" class="tab-btn ${recoverChannel === "phone" ? "active" : ""}" data-action="recover-channel" data-channel="phone">Phone SMS OTP</button>
               </div>
-              <button type="submit" class="btn btn-primary btn-full">
-                Send Password Reset Email
-              </button>
-            </form>
+
+              ${recoverTarget ? `
+                <div class="card col" style="background:var(--bg-forest-deep);">
+                  <div class="text-xs text-neon fw-bold">OTP Sent to ${escapeHtml(recoverTarget)}</div>
+                  <div class="text-xs text-sage">
+                    ${recoverChannel === "phone"
+                      ? "Enter the 6-digit SMS OTP code sent to your phone and set your new password:"
+                      : "Enter the 6-digit recovery OTP from your email (or tap the reset link in your email) and set your new password:"}
+                  </div>
+                  <form id="form-verify-reset-otp" class="col" style="margin-top:4px;">
+                    <input type="hidden" name="channel" value="${escapeHtml(recoverChannel)}" />
+                    <input type="hidden" name="target" value="${escapeHtml(recoverTarget)}" />
+                    <div class="field">
+                      <label for="rec-otp">6-Digit OTP Code</label>
+                      <input id="rec-otp" name="token" inputmode="numeric" autocomplete="one-time-code" class="input mono" required minlength="6" maxlength="10" placeholder="123456" />
+                    </div>
+                    <div class="field">
+                      <label for="rec-otp-pwd">New Password (min 8 characters)</label>
+                      <input id="rec-otp-pwd" name="newPassword" type="password" class="input" required minlength="8" placeholder="At least 8 characters" />
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-full">
+                      Verify OTP &amp; Reset Password
+                    </button>
+                  </form>
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="recover-reset-target">Resend / Change ${recoverChannel === "phone" ? "Phone" : "Email"}</button>
+                </div>
+              ` : recoverChannel === "phone" ? `
+                <form id="form-recover-phone" class="col">
+                  <div class="field">
+                    <label for="rec-phone">Registered Kenyan Phone (07XX or +2547XX)</label>
+                    <input id="rec-phone" name="phone" class="input" required placeholder="0712345678" />
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-full">
+                    Send Reset OTP to Phone
+                  </button>
+                </form>
+              ` : `
+                <form id="form-recover" class="col">
+                  <div class="field">
+                    <label for="rec-email">Registered Email</label>
+                    <input id="rec-email" name="email" type="email" class="input" required placeholder="you@example.co.ke" />
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-full">
+                    Send Reset OTP to Email
+                  </button>
+                </form>
+              `}
+            </div>
           ` : ""}
         </div>
       `}
@@ -156,6 +202,7 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
     .reduce((s, t) => s + t.amountKes, 0);
   const unreadNotifs = state.notifications.filter((n) => n.userId === user.id && !n.isRead).length;
   const activeAnns = state.announcements.filter((a) => a.isActive);
+  const isAdmin = user.role === "super_admin" || user.role === "finance_admin" || user.role === "operations_admin";
 
   return `
     <div class="page-container">
@@ -167,10 +214,13 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
             ${pillHtml(user.verificationStatus, user.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
           </div>
         </div>
-        <button class="icon-btn" data-action="nav" data-route="notifications" aria-label="Notifications">
-          <span>🔔</span>
-          ${unreadNotifs > 0 ? `<span class="badge-dot">${unreadNotifs}</span>` : ""}
-        </button>
+        <div class="row">
+          ${isAdmin ? `<button class="btn btn-outline btn-sm" data-action="nav" data-route="admin">Admin</button>` : ""}
+          <button class="icon-btn" data-action="nav" data-route="notifications" aria-label="Notifications">
+            <span>🔔</span>
+            ${unreadNotifs > 0 ? `<span class="badge-dot">${unreadNotifs}</span>` : ""}
+          </button>
+        </div>
       </div>
 
       ${gatewayNoticeHtml(cfg.paymentGatewayConfigured)}

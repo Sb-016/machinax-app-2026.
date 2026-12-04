@@ -54,9 +54,9 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk, uses v4 network-first JS/config, and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v5 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
-  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v4"'));
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v5"'));
   assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
@@ -172,6 +172,13 @@ test("zero demo sign-in, fake balances, or visitor admin claim remain in UI and 
   assert.ok(!disconnectedAuthHtml.includes("disabled"));
   const adminHtml = renderAdminLoginScreen({ user: null, supabaseConfigured: true });
   assert.ok(!adminHtml.includes("Claim Super Admin"));
+  assert.ok(!adminHtml.includes('type="password"'), "Admin login should not require an admin password field");
+  const adminOtpHtml = renderAdminLoginScreen({ user: null, supabaseConfigured: true, adminOtpEmail: "admin@example.co.ke" });
+  assert.ok(adminOtpHtml.includes("form-admin-verify-otp"));
+  const recoverEmailHtml = renderAuthScreen({ authTab: "recover", supabaseConfigured: true, recoverChannel: "email" });
+  assert.ok(recoverEmailHtml.includes("Email OTP") && recoverEmailHtml.includes("Phone SMS OTP"));
+  const recoverPhoneOtpHtml = renderAuthScreen({ authTab: "recover", supabaseConfigured: true, recoverChannel: "phone", recoverTarget: "+254711223344" });
+  assert.ok(recoverPhoneOtpHtml.includes("form-verify-reset-otp"));
   const indexHtml = fs.readFileSync(path.join(pwaRoot, "index.html"), "utf8");
   assert.ok(!indexHtml.includes("Demo Ledger"));
   const manifestText = fs.readFileSync(path.join(pwaRoot, "manifest.json"), "utf8");
@@ -275,6 +282,14 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
       },
       signOut: async () => { activeSessionUser = null; return { error: null }; },
       resetPasswordForEmail: async () => ({ data: {}, error: null }),
+      signInWithOtp: async () => ({ data: {}, error: null }),
+      verifyOtp: async ({ email, phone, token }) => {
+        if (token !== "123456") return { data: null, error: { message: "Invalid OTP" } };
+        const prof = tables.profiles.find((p) => (email ? p.email === email : p.phone_number === phone));
+        if (!prof) return { data: null, error: { message: "User not found" } };
+        activeSessionUser = { id: prof.id, email: prof.email };
+        return { data: { user: activeSessionUser, session: { user: activeSessionUser } }, error: null };
+      },
       updateUser: async () => ({ data: {}, error: null })
     },
     from: (tbl) => makeQuery(tbl),
@@ -301,10 +316,36 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   await repository.logoutMember();
   assert.equal(repository.getCurrentUser(), null);
 
-  await assert.rejects(() => repository.loginAdmin("amina@example.co.ke", "StrongPassword!1"), /Access denied/);
+  // Email & Phone OTP password reset flows
+  const resetEmailTarget = await repository.sendPasswordResetOtpByEmail("amina@example.co.ke");
+  assert.equal(resetEmailTarget, "amina@example.co.ke");
+  const resetViaEmailUser = await repository.verifyResetOtpAndChangePassword({
+    channel: "email",
+    target: resetEmailTarget,
+    token: "123456",
+    newPassword: "NewStrongPassword!2"
+  });
+  assert.equal(resetViaEmailUser.email, "amina@example.co.ke");
+
+  await repository.logoutMember();
+  const resetPhoneTarget = await repository.sendPasswordResetOtpByPhone("0711223344");
+  assert.equal(resetPhoneTarget, "+254711223344");
+  const resetViaPhoneUser = await repository.verifyResetOtpAndChangePassword({
+    channel: "phone",
+    target: resetPhoneTarget,
+    token: "123456",
+    newPassword: "NewStrongPassword!3"
+  });
+  assert.equal(resetViaPhoneUser.phoneNumber, "+254711223344");
+
+  await repository.logoutMember();
+
+  // Passwordless Admin OTP sign-in preserves RBAC enforcement
+  await repository.sendAdminOtp("amina@example.co.ke");
+  await assert.rejects(() => repository.verifyAdminOtp("amina@example.co.ke", "123456"), /Access denied/);
 
   tables.profiles[0].role = "super_admin";
-  const admin = await repository.loginAdmin("amina@example.co.ke", "StrongPassword!1");
+  const admin = await repository.verifyAdminOtp("amina@example.co.ke", "123456");
   assert.equal(admin.role, "super_admin");
 
   const metrics = repository.getAdminMetrics();
