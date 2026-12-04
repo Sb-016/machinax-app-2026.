@@ -1,4 +1,4 @@
-const CACHE_VERSION = "machinax-pwa-v2";
+const CACHE_VERSION = "machinax-pwa-v4";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -34,8 +34,19 @@ const CORE_ASSETS = [
 ];
 
 self.addEventListener("install", (event) => {
+  const staticAssets = CORE_ASSETS.filter((asset) => asset !== "./config.json");
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(CORE_ASSETS))
+    caches.open(CACHE_VERSION).then(async (cache) => {
+      await cache.addAll(staticAssets);
+      try {
+        const cfgRes = await fetch("./config.json", { cache: "no-store" });
+        if (cfgRes && cfgRes.ok) {
+          await cache.put("./config.json", cfgRes);
+        }
+      } catch {
+        // Ignore offline config precache failure; runtime fetches /config.json directly.
+      }
+    })
   );
   self.skipWaiting();
 });
@@ -66,7 +77,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.endsWith("/config.json")) {
+  if (url.pathname === "/config.json" || url.pathname.endsWith("/config.json")) {
     event.respondWith(
       fetch(request, { cache: "no-store" })
         .then((response) => {
@@ -90,6 +101,21 @@ self.addEventListener("fetch", (event) => {
           return response;
         })
         .catch(() => caches.match("./index.html"))
+    );
+    return;
+  }
+
+  if (url.pathname.endsWith(".js") || url.pathname.endsWith(".css")) {
+    event.respondWith(
+      fetch(request, { cache: "no-cache" })
+        .then((response) => {
+          if (response && response.status === 200 && response.type === "basic") {
+            const copy = response.clone();
+            caches.open(CACHE_VERSION).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
     );
     return;
   }

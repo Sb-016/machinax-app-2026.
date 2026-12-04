@@ -86,7 +86,7 @@ export function renderAuthScreen({
                 <label for="login-pwd">Password</label>
                 <input id="login-pwd" name="password" type="password" class="input" required placeholder="Enter your password" />
               </div>
-              <button type="submit" class="btn btn-primary btn-full" ${supabaseConfigured ? "" : "disabled"}>
+              <button type="submit" class="btn btn-primary btn-full">
                 Sign In to MACHINAX
               </button>
             </form>
@@ -116,7 +116,7 @@ export function renderAuthScreen({
                 <label for="reg-ref">Referral Code (Optional)</label>
                 <input id="reg-ref" name="referralCode" class="input" placeholder="Optional referral code" />
               </div>
-              <button type="submit" class="btn btn-primary btn-full" ${supabaseConfigured ? "" : "disabled"}>
+              <button type="submit" class="btn btn-primary btn-full">
                 Create Member Account
               </button>
             </form>
@@ -130,7 +130,7 @@ export function renderAuthScreen({
                 <label for="rec-email">Registered Email</label>
                 <input id="rec-email" name="email" type="email" class="input" required placeholder="you@example.co.ke" />
               </div>
-              <button type="submit" class="btn btn-primary btn-full" ${supabaseConfigured ? "" : "disabled"}>
+              <button type="submit" class="btn btn-primary btn-full">
                 Send Password Reset Email
               </button>
             </form>

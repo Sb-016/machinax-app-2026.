@@ -62,7 +62,7 @@ export function renderAdminLoginScreen({ user, supabaseConfigured }) {
               <label for="adm-pwd">Password</label>
               <input id="adm-pwd" name="password" type="password" class="input" required />
             </div>
-            <button type="submit" class="btn btn-primary btn-full" ${supabaseConfigured ? "" : "disabled"}>
+            <button type="submit" class="btn btn-primary btn-full">
               Sign In to Admin Console
             </button>
           </form>

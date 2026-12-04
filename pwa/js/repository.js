@@ -1,4 +1,4 @@
-import { getSupabaseClient, loadSupabaseConfig } from "./supabase-client.js";
+import { getLastSupabaseError, getSupabaseClient, loadSupabaseConfig } from "./supabase-client.js";
 import { initialMachines, initialPlatformConfig } from "./seed.js";
 import {
   isValidEmail,
@@ -244,6 +244,7 @@ export class MachinaxSupabaseRepository {
     this.client = null;
     this.authUnsubscribe = null;
     this.onPasswordRecoveryCallback = null;
+    this.refreshSeq = 0;
   }
 
   subscribe(fn) {
@@ -264,13 +265,18 @@ export class MachinaxSupabaseRepository {
     this.onPasswordRecoveryCallback = cb;
   }
 
-  async init() {
-    if (!this.client) {
-      const cfg = await loadSupabaseConfig();
-      this.state.supabaseConfigured = cfg.isConfigured;
+  async init({ forceReload = false } = {}) {
+    if (!this.client || forceReload) {
+      const cfg = await loadSupabaseConfig({ forceReload });
       if (cfg.isConfigured) {
-        this.client = await getSupabaseClient();
+        try {
+          this.client = await getSupabaseClient({ forceReload });
+        } catch (err) {
+          console.error("Failed to initialize Supabase client:", err);
+          this.client = null;
+        }
       }
+      this.state.supabaseConfigured = Boolean(cfg.isConfigured && this.client);
     }
 
     if (this.client && !this.authUnsubscribe) {
@@ -298,6 +304,7 @@ export class MachinaxSupabaseRepository {
   }
 
   async refresh() {
+    const seq = ++this.refreshSeq;
     if (!this.client) {
       this.state = createEmptyState(false);
       this.notify();
@@ -411,6 +418,7 @@ export class MachinaxSupabaseRepository {
       next.announcements = (annRes.data || []).map(mapAnnouncementRow);
     }
 
+    if (seq !== this.refreshSeq) return this.state;
     this.state = next;
     this.notify();
     return this.state;
@@ -418,13 +426,21 @@ export class MachinaxSupabaseRepository {
 
   requireClient() {
     if (!this.client || !this.state.supabaseConfigured) {
-      throw new Error("Supabase is not configured yet. Add your Project URL and Publishable Key to pwa/config.json.");
+      const detail = getLastSupabaseError();
+      throw new Error(detail || "Supabase is not configured yet. Add your Project URL and Publishable Key to /config.json.");
     }
     return this.client;
   }
 
+  async ensureClient() {
+    if (!this.client || !this.state.supabaseConfigured) {
+      await this.init({ forceReload: true });
+    }
+    return this.requireClient();
+  }
+
   async registerUser({ fullName, phone, email, password, referralCode }) {
-    const client = this.requireClient();
+    const client = await this.ensureClient();
     const trimmedName = String(fullName || "").trim();
     if (trimmedName.length < 3) throw new Error("Enter your full legal name (at least 3 characters).");
     const normalizedPhone = normalizeKenyanPhone(phone);
@@ -456,7 +472,7 @@ export class MachinaxSupabaseRepository {
   }
 
   async loginUser(email, password) {
-    const client = this.requireClient();
+    const client = await this.ensureClient();
     const cleanEmail = String(email || "").trim().toLowerCase();
     if (!isValidEmail(cleanEmail) || !password) {
       throw new Error("Enter your registered email address and password.");
@@ -479,7 +495,7 @@ export class MachinaxSupabaseRepository {
   }
 
   async recoverPassword(email) {
-    const client = this.requireClient();
+    const client = await this.ensureClient();
     const cleanEmail = String(email || "").trim().toLowerCase();
     if (!isValidEmail(cleanEmail)) throw new Error("Enter your registered email address.");
     const redirectUrl = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}` : undefined;

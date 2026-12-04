@@ -507,6 +507,19 @@ function attachGlobalEvents() {
     const user = repository.getCurrentUser();
     const admin = repository.getCurrentAdmin();
 
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const originalBtnText = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      if (form.id === "form-login" || form.id === "form-admin-login") {
+        submitBtn.textContent = "Signing in...";
+      } else if (form.id === "form-register") {
+        submitBtn.textContent = "Creating account...";
+      } else if (form.id === "form-recover") {
+        submitBtn.textContent = "Sending reset link...";
+      }
+    }
+
     try {
       if (form.id === "form-login") {
         await repository.loginUser(data.get("email"), data.get("password"));
@@ -619,6 +632,11 @@ function attachGlobalEvents() {
       }
     } catch (err) {
       showToast(err?.message || "Operation failed.");
+    } finally {
+      if (submitBtn && submitBtn.isConnected) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = originalBtnText;
+      }
     }
   });
 
@@ -689,13 +707,23 @@ function attachGlobalEvents() {
 async function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return;
   try {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let reloading = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (hadController && !reloading) {
+        reloading = true;
+        window.location.reload();
+      }
+    });
+
     const reg = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
+    reg.update().catch(() => {});
     reg.addEventListener("updatefound", () => {
       const worker = reg.installing;
       if (!worker) return;
       worker.addEventListener("statechange", () => {
         if (worker.state === "installed" && navigator.serviceWorker.controller) {
-          showToast("MACHINAX offline cache updated.");
+          worker.postMessage({ type: "SKIP_WAITING" });
         }
       });
     });
@@ -710,8 +738,12 @@ async function bootstrap() {
     ui.recoveryMode = true;
     renderApp();
   });
-  await repository.init();
   repository.subscribe(() => renderApp());
+  try {
+    await repository.init();
+  } catch (err) {
+    console.error("Bootstrap initialization failed:", err);
+  }
 
   const hash = window.location.hash.replace("#", "");
   if (PRIMARY_ROUTES.has(hash) || hash === "calculator" || hash === "admin") {

@@ -14,7 +14,7 @@ import {
   normalizeKenyanPhone
 } from "../js/security.js";
 import { initialMachines } from "../js/seed.js";
-import { validateSupabaseConfig } from "../js/supabase-client.js";
+import { getLastSupabaseError, loadSupabaseConfig, validateSupabaseConfig } from "../js/supabase-client.js";
 import { repository } from "../js/repository.js";
 import {
   renderAuthScreen,
@@ -54,8 +54,10 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v4 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v4"'));
+  assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
   const entries = [...match[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
@@ -69,11 +71,11 @@ test("sw.js CORE_ASSETS entries all exist on disk and db.js is removed", () => {
   }
 });
 
-test("pwa/config.json uses empty placeholders and never leaks real or secret keys", () => {
+test("pwa/config.json is valid JSON, never leaks secret keys, and loadSupabaseConfig reads /config.json with BOM safety", async () => {
   const raw = JSON.parse(fs.readFileSync(path.join(pwaRoot, "config.json"), "utf8"));
-  assert.equal(raw.supabaseUrl, "");
-  assert.equal(raw.supabasePublishableKey, "");
-  assert.equal(validateSupabaseConfig(raw).isConfigured, false);
+  assert.equal(typeof raw.supabaseUrl, "string");
+  assert.equal(typeof raw.supabasePublishableKey, "string");
+  assert.equal(validateSupabaseConfig({ supabaseUrl: "", supabasePublishableKey: "" }).isConfigured, false);
   assert.equal(
     validateSupabaseConfig({
       supabaseUrl: "https://abcdefg.supabase.co",
@@ -88,6 +90,24 @@ test("pwa/config.json uses empty placeholders and never leaks real or secret key
     }).isConfigured,
     true
   );
+
+  const fetchedUrls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    fetchedUrls.push(String(url));
+    return {
+      ok: true,
+      text: async () => '\uFEFF{"supabaseUrl":"https://abcdefg.supabase.co","supabasePublishableKey":"sb_publishable_valid_key_1234567890"}'
+    };
+  };
+  try {
+    const loaded = await loadSupabaseConfig({ forceReload: true });
+    assert.equal(loaded.isConfigured, true);
+    assert.equal(fetchedUrls[0], "/config.json");
+    assert.equal(getLastSupabaseError(), "");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL blocks, and zero demo users", () => {
@@ -143,10 +163,13 @@ test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL block
   assert.equal(totalRaiseCount, allRaisesInFile, "Every RAISE statement must live inside a valid PL/pgSQL function block");
 });
 
-test("zero demo sign-in, fake balances, or visitor admin claim remain in UI and M-Pesa shows NOT CONFIGURED", () => {
+test("zero demo sign-in, fake balances, or visitor admin claim remain in UI and auth buttons stay responsive", () => {
   const authHtml = renderAuthScreen({ authTab: "login", canInstall: true, supabaseConfigured: true });
   assert.ok(!authHtml.includes("Demo Mode: One-Tap Sign In"));
   assert.ok(!authHtml.includes("Wanjiku"));
+  const disconnectedAuthHtml = renderAuthScreen({ authTab: "login", canInstall: false, supabaseConfigured: false });
+  assert.ok(disconnectedAuthHtml.includes("Supabase Not Connected"));
+  assert.ok(!disconnectedAuthHtml.includes("disabled"));
   const adminHtml = renderAdminLoginScreen({ user: null, supabaseConfigured: true });
   assert.ok(!adminHtml.includes("Claim Super Admin"));
   const indexHtml = fs.readFileSync(path.join(pwaRoot, "index.html"), "utf8");
