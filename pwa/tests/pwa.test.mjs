@@ -54,9 +54,9 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk, uses v7 network-first JS/config, and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v8 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
-  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v7"'));
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v8"'));
   assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
@@ -71,7 +71,7 @@ test("sw.js CORE_ASSETS entries all exist on disk, uses v7 network-first JS/conf
   }
 });
 
-test("pwa/config.json is valid JSON, never leaks secret keys, and loadSupabaseConfig reads /config.json with BOM safety", async () => {
+test("pwa/config.json is valid JSON, never leaks secret keys, and loadSupabaseConfig resolves subpath-safe config.json with BOM safety", async () => {
   const raw = JSON.parse(fs.readFileSync(path.join(pwaRoot, "config.json"), "utf8"));
   assert.equal(typeof raw.supabaseUrl, "string");
   assert.equal(typeof raw.supabasePublishableKey, "string");
@@ -103,11 +103,36 @@ test("pwa/config.json is valid JSON, never leaks secret keys, and loadSupabaseCo
   try {
     const loaded = await loadSupabaseConfig({ forceReload: true });
     assert.equal(loaded.isConfigured, true);
-    assert.equal(fetchedUrls[0], "/config.json");
+    assert.ok(
+      fetchedUrls[0].endsWith("/pwa/config.json") || fetchedUrls[0] === "./config.json",
+      `Expected module/document-relative config URL first, got: ${fetchedUrls[0]}`
+    );
     assert.equal(getLastSupabaseError(), "");
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("GitHub Pages workflow, .nojekyll, root fallback index.html, and relative manifest paths are configured", () => {
+  const workflowPath = path.join(repoRoot, ".github", "workflows", "deploy-pages.yml");
+  assert.ok(fs.existsSync(workflowPath), "Missing .github/workflows/deploy-pages.yml");
+  const workflow = fs.readFileSync(workflowPath, "utf8");
+  assert.ok(workflow.includes('path: "pwa"'));
+  assert.ok(workflow.includes("actions/configure-pages@v5"));
+  assert.ok(workflow.includes("actions/upload-pages-artifact@v3"));
+  assert.ok(workflow.includes("actions/deploy-pages@v4"));
+
+  assert.ok(fs.existsSync(path.join(pwaRoot, ".nojekyll")), "Missing pwa/.nojekyll");
+
+  const rootIndexPath = path.join(repoRoot, "index.html");
+  assert.ok(fs.existsSync(rootIndexPath), "Missing root index.html fallback");
+  const rootIndex = fs.readFileSync(rootIndexPath, "utf8");
+  assert.ok(rootIndex.includes("./pwa/"));
+  assert.ok(rootIndex.includes("window.location.search + window.location.hash"));
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(pwaRoot, "manifest.json"), "utf8"));
+  assert.equal(manifest.start_url, "./index.html");
+  assert.equal(manifest.scope, "./");
 });
 
 test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL blocks, and zero demo users", () => {

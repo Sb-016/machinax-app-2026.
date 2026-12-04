@@ -38,14 +38,19 @@ export function validateSupabaseConfig(cfg) {
 }
 
 function getConfigCandidatePaths() {
-  const candidates = ["/config.json"];
+  const candidates = [];
   try {
     const relativeToModule = new URL("../config.json", import.meta.url).href;
-    if (!candidates.includes(relativeToModule)) {
+    if (relativeToModule && !candidates.includes(relativeToModule)) {
       candidates.push(relativeToModule);
     }
   } catch {
-    candidates.push("./config.json");
+    // Fallback to document-relative and root-relative paths below.
+  }
+  for (const fallback of ["./config.json", "/config.json"]) {
+    if (!candidates.includes(fallback)) {
+      candidates.push(fallback);
+    }
   }
   return candidates;
 }
@@ -76,7 +81,7 @@ export async function loadSupabaseConfig({ forceReload = false } = {}) {
         lastSupabaseError = "";
         return cachedConfig;
       }
-      lastSupabaseError = "Invalid or missing Supabase URL / Publishable Key in /config.json.";
+      lastSupabaseError = "Invalid or missing Supabase URL / Publishable Key in config.json.";
     } catch (err) {
       lastSupabaseError = `Failed to load Supabase config from ${configUrl}: ${err?.message || err}`;
       console.warn(lastSupabaseError);

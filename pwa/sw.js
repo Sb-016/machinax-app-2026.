@@ -1,4 +1,4 @@
-const CACHE_VERSION = "machinax-pwa-v7";
+const CACHE_VERSION = "machinax-pwa-v8";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -56,7 +56,7 @@ self.addEventListener("install", (event) => {
           await cache.put("./config.json", cfgRes);
         }
       } catch {
-        // Ignore offline config precache failure; runtime fetches /config.json directly.
+        // Ignore offline config precache failure; runtime fetches config.json directly.
       }
     })
   );

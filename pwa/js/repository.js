@@ -428,7 +428,7 @@ export class MachinaxSupabaseRepository {
   requireClient() {
     if (!this.client || !this.state.supabaseConfigured) {
       const detail = getLastSupabaseError();
-      throw new Error(detail || "Supabase is not configured yet. Add your Project URL and Publishable Key to /config.json.");
+      throw new Error(detail || "Supabase is not configured yet. Add your Project URL and Publishable Key to pwa/config.json.");
     }
     return this.client;
   }
