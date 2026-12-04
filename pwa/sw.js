@@ -1,4 +1,4 @@
-const CACHE_VERSION = "machinax-pwa-v6";
+const CACHE_VERSION = "machinax-pwa-v7";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -30,7 +30,19 @@ const CORE_ASSETS = [
   "./assets/images/hero-machinax.jpg",
   "./assets/images/tier-starter.jpg",
   "./assets/images/tier-industrial.jpg",
-  "./assets/images/tier-enterprise.jpg"
+  "./assets/images/tier-enterprise.jpg",
+  "./assets/images/machines/mch-01.jpg",
+  "./assets/images/machines/mch-02.jpg",
+  "./assets/images/machines/mch-03.jpg",
+  "./assets/images/machines/mch-04.jpg",
+  "./assets/images/machines/mch-05.jpg",
+  "./assets/images/machines/mch-06.jpg",
+  "./assets/images/machines/mch-07.jpg",
+  "./assets/images/machines/mch-08.jpg",
+  "./assets/images/machines/mch-09.jpg",
+  "./assets/images/machines/mch-10.jpg",
+  "./assets/images/machines/mch-11.jpg",
+  "./assets/images/machines/mch-12.jpg"
 ];
 
 self.addEventListener("install", (event) => {

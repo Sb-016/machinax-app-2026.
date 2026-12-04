@@ -1,5 +1,91 @@
 import { escapeHtml, formatDateTime, formatKesCompact } from "./security.js";
 
+const MACHINE_THEMES = {
+  SOLAR_MICRO_CHARGER: {
+    image: "./assets/images/machines/mch-01.jpg",
+    accent: "#F59E0B",
+    badgeBg: "rgba(245, 158, 11, 0.16)",
+    hardwareLabel: "SOLAR NODE"
+  },
+  POS_TELEMETRY_UNIT: {
+    image: "./assets/images/machines/mch-02.jpg",
+    accent: "#38BDF8",
+    badgeBg: "rgba(56, 189, 248, 0.16)",
+    hardwareLabel: "SMART POS"
+  },
+  EDGE_WIFI_POD: {
+    image: "./assets/images/machines/mch-03.jpg",
+    accent: "#FB7185",
+    badgeBg: "rgba(251, 113, 133, 0.16)",
+    hardwareLabel: "WI-FI POD"
+  },
+  SMART_WATER_METER: {
+    image: "./assets/images/machines/mch-04.jpg",
+    accent: "#22D3EE",
+    badgeBg: "rgba(34, 211, 238, 0.16)",
+    hardwareLabel: "WATER ATM"
+  },
+  AGRI_MILK_CHILLER: {
+    image: "./assets/images/machines/mch-05.jpg",
+    accent: "#10B981",
+    badgeBg: "rgba(16, 185, 129, 0.16)",
+    hardwareLabel: "MILK CHILLER"
+  },
+  EV_BATTERY_SWAP: {
+    image: "./assets/images/machines/mch-06.jpg",
+    accent: "#F87171",
+    badgeBg: "rgba(248, 113, 113, 0.16)",
+    hardwareLabel: "EV SWAP BAY"
+  },
+  GRAIN_MILLING_HUB: {
+    image: "./assets/images/machines/mch-07.jpg",
+    accent: "#FB923C",
+    badgeBg: "rgba(251, 146, 60, 0.16)",
+    hardwareLabel: "GRAIN MILL"
+  },
+  SOLAR_COLD_STORAGE: {
+    image: "./assets/images/machines/mch-08.jpg",
+    accent: "#2DD4BF",
+    badgeBg: "rgba(45, 212, 191, 0.16)",
+    hardwareLabel: "COLD STORAGE"
+  },
+  TELECOM_MICRO_RELAY: {
+    image: "./assets/images/machines/mch-09.jpg",
+    accent: "#C084FC",
+    badgeBg: "rgba(192, 132, 252, 0.16)",
+    hardwareLabel: "5G RELAY"
+  },
+  CNC_FABRICATION_UNIT: {
+    image: "./assets/images/machines/mch-10.jpg",
+    accent: "#FBBF24",
+    badgeBg: "rgba(251, 191, 36, 0.16)",
+    hardwareLabel: "CNC ROUTER"
+  },
+  BIOGAS_MICRO_GRID: {
+    image: "./assets/images/machines/mch-11.jpg",
+    accent: "#A3E635",
+    badgeBg: "rgba(163, 230, 53, 0.16)",
+    hardwareLabel: "BIOGAS GRID"
+  },
+  INDUSTRIAL_DATA_VAULT: {
+    image: "./assets/images/machines/mch-12.jpg",
+    accent: "#FACC15",
+    badgeBg: "rgba(250, 204, 21, 0.16)",
+    hardwareLabel: "DATA VAULT"
+  }
+};
+
+export function machineThemeFor(machine) {
+  const byVisual = MACHINE_THEMES[machine?.visualType];
+  if (byVisual) return byVisual;
+  return {
+    image: tierImageForKey(machine?.tierImageKey),
+    accent: "#00FF7F",
+    badgeBg: "rgba(0, 255, 127, 0.16)",
+    hardwareLabel: machine?.category || "HARDWARE"
+  };
+}
+
 export function tierImageForKey(key) {
   switch (String(key || "").toLowerCase()) {
     case "starter":
@@ -12,124 +98,31 @@ export function tierImageForKey(key) {
 }
 
 export function machineSvgBlueprint(visualType) {
-  const glow = "#00FF7F";
-  const mint = "#A7F3D0";
-  const emerald = "#10B981";
-  let shape = "";
-
-  switch (visualType) {
-    case "SOLAR_MICRO_CHARGER":
-      shape = `
-        <polygon points="34,74 88,42 126,96 72,128" fill="#0F1E17" fill-opacity="0.88" stroke="${glow}" stroke-width="2.6"/>
-        <line x1="61" y1="58" x2="99" y2="112" stroke="${mint}" stroke-width="1.8"/>
-        <line x1="53" y1="85" x2="107" y2="69" stroke="${mint}" stroke-width="1.8"/>
-        <circle cx="118" cy="118" r="14" fill="none" stroke="${glow}" stroke-width="2.5"/>`;
-      break;
-    case "POS_TELEMETRY_UNIT":
-      shape = `
-        <rect x="48" y="34" width="64" height="92" rx="10" fill="#0F1E17" stroke="${glow}" stroke-width="2.6"/>
-        <rect x="57" y="45" width="46" height="32" rx="5" fill="${glow}" fill-opacity="0.22"/>
-        <circle cx="65" cy="95" r="3" fill="${mint}"/><circle cx="80" cy="95" r="3" fill="${mint}"/><circle cx="95" cy="95" r="3" fill="${mint}"/>
-        <circle cx="65" cy="110" r="3" fill="${mint}"/><circle cx="80" cy="110" r="3" fill="${mint}"/><circle cx="95" cy="110" r="3" fill="${mint}"/>`;
-      break;
-    case "EDGE_WIFI_POD":
-      shape = `
-        <rect x="50" y="96" width="60" height="24" rx="7" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <line x1="80" y1="96" x2="80" y2="58" stroke="${glow}" stroke-width="2.6"/>
-        <path d="M62 66 A24 24 0 0 1 98 66" fill="none" stroke="${glow}" stroke-width="2.4"/>
-        <path d="M50 54 A38 38 0 0 1 110 54" fill="none" stroke="${mint}" stroke-width="2"/>
-        <path d="M38 42 A52 52 0 0 1 122 42" fill="none" stroke="${emerald}" stroke-width="1.8"/>`;
-      break;
-    case "SMART_WATER_METER":
-      shape = `
-        <circle cx="80" cy="80" r="44" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <circle cx="80" cy="80" r="34" fill="none" stroke="${emerald}" stroke-width="1.6"/>
-        <path d="M80 54 C96 76, 95 102, 80 102 C65 102, 64 76, 80 54 Z" fill="${glow}" fill-opacity="0.22" stroke="${glow}" stroke-width="2.5"/>`;
-      break;
-    case "AGRI_MILK_CHILLER":
-      shape = `
-        <rect x="48" y="38" width="64" height="84" rx="18" fill="#0F1E17" stroke="${glow}" stroke-width="2.6"/>
-        <line x1="80" y1="54" x2="80" y2="94" stroke="${mint}" stroke-width="2.2"/>
-        <line x1="62" y1="64" x2="98" y2="84" stroke="${mint}" stroke-width="2.2"/>
-        <line x1="62" y1="84" x2="98" y2="64" stroke="${mint}" stroke-width="2.2"/>
-        <line x1="36" y1="104" x2="124" y2="104" stroke="${glow}" stroke-width="2"/>`;
-      break;
-    case "EV_BATTERY_SWAP":
-      shape = `
-        <rect x="34" y="40" width="40" height="80" rx="8" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <rect x="86" y="40" width="40" height="80" rx="8" fill="none" stroke="${emerald}" stroke-width="2.6"/>
-        <polygon points="56,58 46,80 55,80 50,102 64,76 54,76" fill="${glow}"/>
-        <rect x="93" y="58" width="26" height="48" rx="4" fill="${glow}" fill-opacity="0.45"/>`;
-      break;
-    case "GRAIN_MILLING_HUB":
-      shape = `
-        <polygon points="44,40 116,40 94,74 66,74" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <circle cx="66" cy="104" r="22" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <circle cx="100" cy="108" r="15" fill="none" stroke="${mint}" stroke-width="2.4"/>`;
-      break;
-    case "SOLAR_COLD_STORAGE":
-      shape = `
-        <rect x="34" y="66" width="92" height="54" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <polygon points="32,60 54,36 128,36 112,60" fill="none" stroke="${mint}" stroke-width="2.4"/>
-        <line x1="80" y1="66" x2="80" y2="120" stroke="${glow}" stroke-width="2.2"/>
-        <circle cx="108" cy="92" r="4" fill="${glow}"/>`;
-      break;
-    case "TELECOM_MICRO_RELAY":
-      shape = `
-        <polygon points="80,34 54,122 106,122" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <line x1="66" y1="78" x2="94" y2="78" stroke="${mint}" stroke-width="2"/>
-        <line x1="60" y1="100" x2="100" y2="100" stroke="${mint}" stroke-width="2"/>
-        <circle cx="80" cy="34" r="7" fill="${glow}"/>`;
-      break;
-    case "CNC_FABRICATION_UNIT":
-      shape = `
-        <rect x="34" y="38" width="92" height="82" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <line x1="34" y1="62" x2="126" y2="62" stroke="${mint}" stroke-width="2.6"/>
-        <line x1="80" y1="62" x2="80" y2="96" stroke="${glow}" stroke-width="2.6"/>
-        <circle cx="80" cy="100" r="5" fill="${glow}"/>
-        <rect x="52" y="106" width="56" height="10" fill="${emerald}" fill-opacity="0.45"/>`;
-      break;
-    case "BIOGAS_MICRO_GRID":
-      shape = `
-        <path d="M36 82 A34 34 0 0 1 104 82 Z" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <rect x="36" y="82" width="68" height="36" fill="none" stroke="${glow}" stroke-width="2.6"/>
-        <circle cx="118" cy="100" r="16" fill="none" stroke="${mint}" stroke-width="2.5"/>`;
-      break;
-    default:
-      shape = `
-        <rect x="36" y="38" width="24" height="84" rx="5" fill="none" stroke="${glow}" stroke-width="2.4"/>
-        <rect x="68" y="38" width="24" height="84" rx="5" fill="none" stroke="${glow}" stroke-width="2.4"/>
-        <rect x="100" y="38" width="24" height="84" rx="5" fill="none" stroke="${glow}" stroke-width="2.4"/>
-        <line x1="42" y1="54" x2="54" y2="54" stroke="${mint}" stroke-width="2.2"/>
-        <line x1="74" y1="54" x2="86" y2="54" stroke="${glow}" stroke-width="2.2"/>
-        <line x1="106" y1="54" x2="118" y2="54" stroke="${mint}" stroke-width="2.2"/>`;
-      break;
-  }
-
+  const theme = MACHINE_THEMES[visualType] || { accent: "#00FF7F" };
   return `
     <svg viewBox="0 0 160 160" aria-hidden="true">
       <defs>
-        <radialGradient id="aura" cx="50%" cy="54%" r="48%">
-          <stop offset="0%" stop-color="#00FF7F" stop-opacity="0.22"/>
-          <stop offset="100%" stop-color="#00FF7F" stop-opacity="0"/>
+        <radialGradient id="aura-${escapeHtml(visualType || "default")}" cx="50%" cy="52%" r="50%">
+          <stop offset="0%" stop-color="${theme.accent}" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="${theme.accent}" stop-opacity="0"/>
         </radialGradient>
       </defs>
-      <g stroke="#264D3B" stroke-opacity="0.35" stroke-width="1">
-        <line x1="40" y1="0" x2="40" y2="160"/><line x1="80" y1="0" x2="80" y2="160"/><line x1="120" y1="0" x2="120" y2="160"/>
-        <line x1="0" y1="40" x2="160" y2="40"/><line x1="0" y1="80" x2="160" y2="80"/><line x1="0" y1="120" x2="160" y2="120"/>
-      </g>
-      <circle cx="80" cy="84" r="64" fill="url(#aura)"/>
-      ${shape}
+      <circle cx="80" cy="82" r="68" fill="url(#aura-${escapeHtml(visualType || "default")})"/>
     </svg>`;
 }
 
-export function machineArtHtml(machine, widthPx = 112, heightPx = 104, badgeOverride = null) {
+export function machineArtHtml(machine, widthPx = 122, heightPx = 122, badgeOverride = null, options = {}) {
+  const theme = machineThemeFor(machine);
   const badge = badgeOverride || machine.code || "";
+  const fullWidth = Boolean(options.fullWidth);
+  const sizeStyle = fullWidth ? `width:100%;height:${heightPx}px;` : `width:${widthPx}px;height:${heightPx}px;`;
+  const fitClass = fullWidth ? "machine-art-hero" : "";
   return `
-    <div class="machine-art" style="width:${widthPx}px;height:${heightPx}px;">
-      <img src="${tierImageForKey(machine.tierImageKey)}" alt="${escapeHtml(machine.name)}" />
-      ${machineSvgBlueprint(machine.visualType)}
-      <span class="machine-code-tag">${escapeHtml(badge)}</span>
+    <div class="machine-art ${fitClass}" style="${sizeStyle}border-color:${theme.accent}66;box-shadow:0 10px 26px -12px ${theme.accent}77;">
+      <div class="machine-art-glow" style="background:radial-gradient(circle at 50% 45%, ${theme.accent}2B 0%, rgba(8,14,11,0) 72%);"></div>
+      <img src="${theme.image}" alt="${escapeHtml(machine.name)}" loading="lazy" />
+      ${badge ? `<span class="machine-code-tag" style="border-color:${theme.accent}99;color:${theme.accent};">${escapeHtml(badge)}</span>` : ""}
+      ${options.showHardwareLabel ? `<span class="machine-hw-tag" style="background:${theme.badgeBg};border-color:${theme.accent}66;color:${theme.accent};">${escapeHtml(theme.hardwareLabel)}</span>` : ""}
     </div>`;
 }
 

@@ -54,9 +54,9 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk, uses v6 network-first JS/config, and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v7 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
-  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v6"'));
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v7"'));
   assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
@@ -451,9 +451,17 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   assert.ok(treasuryHtml.includes("form-admin-update-balance"));
   assert.ok(!/daraja/i.test(treasuryHtml));
 
+  const marketHtml = renderMarketplaceScreen({ state: repository.state });
+  for (let i = 1; i <= 12; i++) {
+    assert.ok(marketHtml.includes(`mch-${String(i).padStart(2, "0")}.jpg`), `Missing unique machine image mch-${String(i).padStart(2, "0")}.jpg`);
+  }
+  assert.ok(marketHtml.includes("machine-amount-strip"));
+  assert.ok(marketHtml.includes("SOLAR NODE"));
+  assert.ok(marketHtml.includes("DATA VAULT"));
+
   for (const html of [
     renderHomeScreen({ state: repository.state, user: admin, canInstall: false, isStandalone: true }),
-    renderMarketplaceScreen({ state: repository.state }),
+    marketHtml,
     renderMachineDetailScreen({ state: repository.state, machineId: "MCH_01" }),
     renderPurchaseConfirmScreen({ state: repository.state, user: admin, machineId: "MCH_01" }),
     renderCalculatorScreen({ state: repository.state, calcPrice: "200", calcPayout: "300", calcDays: "12" }),

@@ -10,9 +10,9 @@ import {
   capitalBarHtml,
   kvRowHtml,
   machineArtHtml,
+  machineThemeFor,
   pillHtml,
   supabaseConfigNoticeHtml,
-  tierImageForKey,
   transactionCardHtml
 } from "./illustrations.js";
 
@@ -335,31 +335,40 @@ export function renderMarketplaceScreen({ state, category = "ALL", search = "" }
       <div class="grid-auto">
         ${filtered.map((m) => {
           const available = m.isActive && m.availableUnits > 0;
+          const theme = machineThemeFor(m);
           return `
-            <div class="card clickable" data-action="open-machine" data-id="${escapeHtml(m.id)}">
-              <div class="row" style="align-items:flex-start;">
-                ${machineArtHtml(m, 108, 102)}
+            <div class="card clickable machine-card" style="border-color:${theme.accent}55;" data-action="open-machine" data-id="${escapeHtml(m.id)}">
+              <div class="machine-card-accent" style="background:linear-gradient(90deg, ${theme.accent}, transparent);"></div>
+              <div class="row-between">
+                <div class="row" style="gap:6px;flex-wrap:wrap;">
+                  <span class="pill" style="background:${theme.badgeBg};border-color:${theme.accent}77;color:${theme.accent};">${escapeHtml(m.category)} • ${escapeHtml(theme.hardwareLabel)}</span>
+                </div>
+                ${pillHtml(available ? `${m.availableUnits} Units Left` : "Sold Out", available ? "emerald" : "coral")}
+              </div>
+
+              <div class="row" style="align-items:center;gap:14px;">
+                ${machineArtHtml(m, 126, 126, m.code)}
                 <div style="flex:1;min-width:0;">
-                  <div class="row-between">
-                    ${pillHtml(m.category, "neon")}
-                    ${pillHtml(available ? `${m.availableUnits} left` : "Unavailable", available ? "emerald" : "coral")}
+                  <div class="machine-title-lg">${escapeHtml(m.name)}</div>
+                  <div class="text-xs text-sage" style="margin-top:5px;line-height:1.45;">${escapeHtml(m.description)}</div>
+                  <div class="text-xs mono" style="margin-top:8px;color:${theme.accent};font-weight:600;">
+                    ${m.durationDays}-Day Cycle • Tap for Details →
                   </div>
-                  <div class="fw-bold" style="margin-top:6px;">${escapeHtml(m.name)}</div>
-                  <div class="text-xs text-sage" style="margin-top:3px;">${escapeHtml(m.description)}</div>
-                  <div class="row-between" style="margin-top:10px;">
-                    <div>
-                      <div class="text-xs text-sage">Price</div>
-                      <div class="mono fw-bold">${escapeHtml(formatKesCompact(m.purchasePriceKes))}</div>
-                    </div>
-                    <div>
-                      <div class="text-xs text-sage">Est. Daily</div>
-                      <div class="mono fw-bold text-neon">${escapeHtml(formatKesCompact(m.projectedDailyDistributionKes))}</div>
-                    </div>
-                    <div style="text-align:right;">
-                      <div class="text-xs text-sage">Total (${m.durationDays}d)</div>
-                      <div class="mono fw-bold">${escapeHtml(formatKesCompact(m.estimatedTotalPayoutKes))}</div>
-                    </div>
-                  </div>
+                </div>
+              </div>
+
+              <div class="machine-amount-strip">
+                <div class="machine-amount-cell" style="border-top:2px solid ${theme.accent};">
+                  <span class="machine-amount-label">Price</span>
+                  <span class="machine-amount-value">${escapeHtml(formatKesCompact(m.purchasePriceKes))}</span>
+                </div>
+                <div class="machine-amount-cell" style="border-top:2px solid #00FF7F;">
+                  <span class="machine-amount-label">Est. Daily</span>
+                  <span class="machine-amount-value text-neon">+${escapeHtml(formatKesCompact(m.projectedDailyDistributionKes))}</span>
+                </div>
+                <div class="machine-amount-cell" style="border-top:2px solid #10B981;">
+                  <span class="machine-amount-label">Total (${m.durationDays}d)</span>
+                  <span class="machine-amount-value" style="color:${theme.accent};">${escapeHtml(formatKesCompact(m.estimatedTotalPayoutKes))}</span>
                 </div>
               </div>
             </div>`;
@@ -376,6 +385,7 @@ export function renderMachineDetailScreen({ state, machineId }) {
   }
   const b = calculateEarningsBreakdown(m.purchasePriceKes, m.estimatedTotalPayoutKes, m.durationDays);
   const canBuy = m.isActive && m.availableUnits > 0;
+  const theme = machineThemeFor(m);
 
   return `
     <div class="topbar">
@@ -383,26 +393,38 @@ export function renderMachineDetailScreen({ state, machineId }) {
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">${escapeHtml(m.name)}</div>
-          <div class="topbar-sub">${escapeHtml(m.code)} • ${escapeHtml(m.category)}</div>
+          <div class="topbar-sub">${escapeHtml(m.code)} • ${escapeHtml(m.category)} • ${escapeHtml(theme.hardwareLabel)}</div>
         </div>
       </div>
     </div>
     <div class="page-container">
-      <div class="machine-art" style="width:100%;height:200px;">
-        <img src="${tierImageForKey(m.tierImageKey)}" alt="${escapeHtml(m.name)}" />
-        ${machineArtHtml(m, 300, 200, `${m.code} • ${m.category}`).match(/<svg[\s\S]*<\/svg>/)?.[0] || ""}
-        <span class="machine-code-tag">${escapeHtml(m.code)} • ${escapeHtml(m.category)}</span>
-      </div>
+      ${machineArtHtml(m, 300, 240, `${m.code} • ${m.category}`, { fullWidth: true, showHardwareLabel: true })}
 
-      <div class="card highlighted">
+      <div class="card highlighted col" style="border-color:${theme.accent}77;">
         <div class="row-between">
           <div>
-            <div class="text-xs text-sage">Purchase Price (Capital)</div>
-            <div class="display-amount">${escapeHtml(formatKes(m.purchasePriceKes))}</div>
+            <div class="mono text-xs" style="color:${theme.accent};font-weight:700;">PURCHASE PRICE (CAPITAL)</div>
+            <div class="display-amount" style="color:#FFFFFF;">${escapeHtml(formatKes(m.purchasePriceKes))}</div>
           </div>
           ${pillHtml(canBuy ? `${m.availableUnits} Units Available` : "Paused / Sold Out", canBuy ? "emerald" : "coral")}
         </div>
-        <div class="text-sm" style="margin-top:8px;">${escapeHtml(m.description)}</div>
+
+        <div class="machine-amount-strip" style="margin-top:4px;">
+          <div class="machine-amount-cell" style="border-top:2px solid #00FF7F;">
+            <span class="machine-amount-label">Est. Daily</span>
+            <span class="machine-amount-value text-neon">+${escapeHtml(formatKesCompact(m.projectedDailyDistributionKes))}</span>
+          </div>
+          <div class="machine-amount-cell" style="border-top:2px solid ${theme.accent};">
+            <span class="machine-amount-label">Est. Total</span>
+            <span class="machine-amount-value" style="color:${theme.accent};">${escapeHtml(formatKesCompact(m.estimatedTotalPayoutKes))}</span>
+          </div>
+          <div class="machine-amount-cell" style="border-top:2px solid #38BDF8;">
+            <span class="machine-amount-label">Duration</span>
+            <span class="machine-amount-value">${m.durationDays} Days</span>
+          </div>
+        </div>
+
+        <div class="text-sm" style="margin-top:6px;">${escapeHtml(m.description)}</div>
       </div>
 
       <div class="card col">
@@ -502,15 +524,19 @@ export function renderCalculatorScreen({ state, calcPrice, calcPayout, calcDays 
     <div class="page-container">
       <div class="text-xs text-sage">Select Machine Preset</div>
       <div class="chips-scroll">
-        ${state.machines.map((m) => `
-          <button class="chip ${Number(calcPrice) === m.purchasePriceKes && Number(calcDays) === m.durationDays ? "active" : ""}"
-            data-action="calc-preset"
-            data-price="${m.purchasePriceKes}"
-            data-payout="${m.estimatedTotalPayoutKes}"
-            data-days="${m.durationDays}">
-            ${escapeHtml(m.name.split(" ")[0])} (${escapeHtml(formatKesCompact(m.purchasePriceKes))})
-          </button>
-        `).join("")}
+        ${state.machines.map((m) => {
+          const theme = machineThemeFor(m);
+          const isSel = Number(calcPrice) === m.purchasePriceKes && Number(calcDays) === m.durationDays;
+          return `
+            <button class="chip ${isSel ? "active" : ""}"
+              style="${isSel ? `background:${theme.accent};border-color:${theme.accent};color:#060A08;` : `border-color:${theme.accent}66;`}"
+              data-action="calc-preset"
+              data-price="${m.purchasePriceKes}"
+              data-payout="${m.estimatedTotalPayoutKes}"
+              data-days="${m.durationDays}">
+              ${escapeHtml(theme.hardwareLabel)} • ${escapeHtml(formatKesCompact(m.purchasePriceKes))}
+            </button>`;
+        }).join("")}
       </div>
 
       <div class="card col">
@@ -599,34 +625,41 @@ export function renderMyMachinesScreen({ state, user, tab = "active" }) {
               : c.category === "ADVANCED" || c.category === "PREMIUM"
                 ? "industrial"
                 : "enterprise";
+            const theme = machineThemeFor({ visualType: c.visualType, category: c.category, tierImageKey: tierKey });
             return `
-              <div class="card highlighted col">
-                <div class="row" style="align-items:flex-start;">
-                  ${machineArtHtml({ name: c.machineName, visualType: c.visualType, tierImageKey: tierKey }, 92, 88, c.contractReference)}
+              <div class="card highlighted machine-card col" style="border-color:${theme.accent}66;">
+                <div class="machine-card-accent" style="background:linear-gradient(90deg, ${theme.accent}, transparent);"></div>
+                <div class="row" style="align-items:center;gap:12px;">
+                  ${machineArtHtml({ name: c.machineName, visualType: c.visualType, tierImageKey: tierKey }, 104, 104, c.contractReference)}
                   <div style="flex:1;min-width:0;">
                     <div class="row-between">
-                      <div class="fw-bold">${escapeHtml(c.machineName)}</div>
+                      <span class="pill" style="background:${theme.badgeBg};border-color:${theme.accent}66;color:${theme.accent};">${escapeHtml(theme.hardwareLabel)}</span>
                       ${pillHtml(c.isCompleted ? "COMPLETED" : `${remaining}d LEFT`, c.isCompleted ? "emerald" : "neon")}
                     </div>
+                    <div class="machine-title-lg" style="margin-top:6px;">${escapeHtml(c.machineName)}</div>
                     <div class="text-xs text-sage" style="margin-top:3px;">
                       Purchased ${escapeHtml(formatDateOnly(c.purchasedAt))} • ${c.durationDays}-day cycle
                     </div>
-                    <div class="row-between" style="margin-top:8px;">
-                      <div>
-                        <div class="text-xs text-sage">Daily Proj.</div>
-                        <div class="mono text-sm fw-bold">${escapeHtml(formatKesCompact(c.projectedDailyDistributionKes))}</div>
-                      </div>
-                      <div style="text-align:right;">
-                        <div class="text-xs text-sage">Actual Distributed</div>
-                        <div class="mono text-sm fw-bold text-neon">${escapeHtml(formatKesCompact(c.actualDistributedKes))}</div>
-                      </div>
-                    </div>
                   </div>
                 </div>
-                <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+                <div class="machine-amount-strip">
+                  <div class="machine-amount-cell" style="border-top:2px solid ${theme.accent};">
+                    <span class="machine-amount-label">Capital</span>
+                    <span class="machine-amount-value">${escapeHtml(formatKesCompact(c.purchasePriceKes))}</span>
+                  </div>
+                  <div class="machine-amount-cell" style="border-top:2px solid #00FF7F;">
+                    <span class="machine-amount-label">Distributed</span>
+                    <span class="machine-amount-value text-neon">${escapeHtml(formatKesCompact(c.actualDistributedKes))}</span>
+                  </div>
+                  <div class="machine-amount-cell" style="border-top:2px solid #10B981;">
+                    <span class="machine-amount-label">Est. Target</span>
+                    <span class="machine-amount-value" style="color:${theme.accent};">${escapeHtml(formatKesCompact(c.estimatedTotalPayoutKes))}</span>
+                  </div>
+                </div>
+                <div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${theme.accent};"></div></div>
                 <div class="row-between text-xs mono text-sage">
                   <span>Day ${c.daysPaid} of ${c.durationDays}</span>
-                  <span>Est. Target: ${escapeHtml(formatKesCompact(c.estimatedTotalPayoutKes))}</span>
+                  <span>Daily Est: ${escapeHtml(formatKesCompact(c.projectedDailyDistributionKes))}</span>
                 </div>
               </div>`;
           }).join("")}
