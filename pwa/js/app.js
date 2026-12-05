@@ -53,14 +53,24 @@ const ui = {
   txFilter: "ALL",
   adminTab: "overview",
   adminUserSearch: "",
+  adminUserStatusFilter: "ALL",
+  adminSelectedMemberId: "",
+  adminDepositStatusFilter: "ALL",
+  adminDepositSearch: "",
   adminTxSearch: "",
+  adminTxMemberFilter: "ALL",
+  adminTxStatusFilter: "ALL",
+  adminTxDateFrom: "",
+  adminTxDateTo: "",
+  adminTxMinAmount: "",
+  adminTxMaxAmount: "",
   calcPrice: "200",
   calcPayout: "300",
   calcDays: "12",
   withdrawIdempotencyKey: generateId("IDEMP"),
   deferredInstallPrompt: null,
   isStandalone: window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true,
-  modal: null // { type: "install-guide" | "reject-wd" | "paid-wd", id?: string }
+  modal: null // { type: "install-guide" | "reject-wd" | "paid-wd" | "approve-dep" | "reject-dep" | "fail-dep" | "update-balance", id?: string }
 };
 
 function showToast(message) {
@@ -197,26 +207,49 @@ function renderModalHtml() {
   if (ui.modal.type === "approve-dep") {
     const dep = repository.state.deposits.find((d) => d.id === ui.modal.id);
     if (!dep) return "";
+    const normCode = String(dep.mpesaReceiptNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+    const duplicateApproved = normCode
+      ? repository.state.deposits.find(
+          (d) =>
+            d.id !== dep.id &&
+            (d.status === "VERIFIED_CREDITED" || d.status === "APPROVED") &&
+            String(d.mpesaReceiptNumber || "").trim().replace(/\s+/g, "").toUpperCase() === normCode
+        )
+      : null;
     return `
       <div class="modal-backdrop" data-action="close-modal">
         <div class="modal-card col">
           <div class="row-between">
-            <div class="display-title">Approve M-Pesa Deposit</div>
+            <div class="display-title">Verify &amp; Approve Deposit</div>
             <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
           </div>
-          <div class="text-xs text-sage">
-            Confirm you received M-Pesa code <strong class="mono text-neon">${escapeHtml(dep.mpesaReceiptNumber)}</strong> from <strong>${escapeHtml(dep.userName)}</strong> on ${MPESA_DEPOSIT_PHONE}. Approving will credit the member's wallet balance.
+          <div class="card col text-xs" style="background:var(--bg-forest-deep);padding:12px;">
+            ${kvRowHtml("Member", `${dep.userName} (${dep.memberId || dep.userId})`)}
+            ${kvRowHtml("Member Email", dep.userEmail || "N/A")}
+            ${kvRowHtml("Sender Phone", dep.mpesaPhone)}
+            ${kvRowHtml("M-Pesa Code", dep.mpesaReceiptNumber || dep.checkoutRequestId || "N/A", "text-neon")}
+            ${kvRowHtml("Submitted Amount", formatKes(dep.amountKes), "text-neon")}
           </div>
+          ${duplicateApproved ? `
+            <div class="demo-banner">
+              <span class="text-coral fw-bold">DUPLICATE</span>
+              <span>M-Pesa code <strong class="mono">${escapeHtml(normCode)}</strong> has already been approved on deposit ${escapeHtml(duplicateApproved.id)}. Duplicate approval is blocked.</span>
+            </div>
+          ` : ""}
           <form id="form-admin-approve-dep" data-id="${escapeHtml(dep.id)}" class="col">
             <div class="field">
               <label for="dep-credit-amount">Amount to Credit to Wallet (KSh)</label>
               <input id="dep-credit-amount" name="creditAmountKes" type="number" min="10" step="0.01" class="input" required value="${dep.amountKes}" />
             </div>
             <div class="field">
-              <label for="dep-approve-note">Admin Confirmation Note (optional)</label>
-              <input id="dep-approve-note" name="note" class="input" placeholder="e.g. Confirmed via M-Pesa SMS" />
+              <label for="dep-approve-note">Admin Verification Note (optional)</label>
+              <input id="dep-approve-note" name="note" class="input" placeholder="e.g. Confirmed in M-Pesa statement for 0748185616" />
             </div>
-            <button type="submit" class="btn btn-primary btn-full">Approve &amp; Update Balance</button>
+            <label class="row text-xs" style="align-items:flex-start;gap:8px;cursor:pointer;">
+              <input type="checkbox" name="verified" required style="margin-top:2px;accent-color:#00FF7F;" />
+              <span>I confirm I have verified M-Pesa transaction code <strong class="mono text-neon">${escapeHtml(dep.mpesaReceiptNumber || "N/A")}</strong> received on <strong>${MPESA_DEPOSIT_PHONE}</strong> before crediting this wallet once.</span>
+            </label>
+            <button type="submit" class="btn btn-primary btn-full" ${duplicateApproved ? "disabled" : ""}>Verify, Approve &amp; Credit Wallet</button>
           </form>
         </div>
       </div>
@@ -231,7 +264,7 @@ function renderModalHtml() {
             <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
           </div>
           <div class="text-xs text-sage">
-            Reject unverified or invalid M-Pesa confirmation codes without crediting the wallet.
+            Reject unverified or invalid M-Pesa confirmation codes without crediting the wallet. Rejection reason is permanently recorded in audit logs.
           </div>
           <form id="form-admin-reject-dep" data-id="${escapeHtml(ui.modal.id)}" class="col">
             <div class="field">
@@ -239,6 +272,28 @@ function renderModalHtml() {
               <input id="dep-reject-reason" name="reason" class="input" required minlength="4" placeholder="e.g. M-Pesa code not found on 0748185616" />
             </div>
             <button type="submit" class="btn btn-danger btn-full">Confirm Deposit Rejection</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+  if (ui.modal.type === "fail-dep") {
+    return `
+      <div class="modal-backdrop" data-action="close-modal">
+        <div class="modal-card col">
+          <div class="row-between">
+            <div class="display-title">Mark Deposit Failed</div>
+            <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
+          </div>
+          <div class="text-xs text-sage">
+            Mark this deposit as Failed (for example: reversed, expired, or unconfirmed M-Pesa transfer) without crediting the wallet.
+          </div>
+          <form id="form-admin-fail-dep" data-id="${escapeHtml(ui.modal.id)}" class="col">
+            <div class="field">
+              <label for="dep-fail-reason">Failure Reason (min 4 chars)</label>
+              <input id="dep-fail-reason" name="reason" class="input" required minlength="4" placeholder="e.g. Transfer reversed or invalid M-Pesa code" />
+            </div>
+            <button type="submit" class="btn btn-danger btn-full">Confirm Mark Failed</button>
           </form>
         </div>
       </div>
@@ -371,7 +426,17 @@ function renderApp() {
             metrics: repository.getAdminMetrics(),
             adminTab: ui.adminTab,
             userSearch: ui.adminUserSearch,
-            txSearch: ui.adminTxSearch
+            userStatusFilter: ui.adminUserStatusFilter,
+            selectedMemberId: ui.adminSelectedMemberId,
+            depositStatusFilter: ui.adminDepositStatusFilter,
+            depositSearch: ui.adminDepositSearch,
+            txSearch: ui.adminTxSearch,
+            txMemberFilter: ui.adminTxMemberFilter,
+            txStatusFilter: ui.adminTxStatusFilter,
+            txDateFrom: ui.adminTxDateFrom,
+            txDateTo: ui.adminTxDateTo,
+            txMinAmount: ui.adminTxMinAmount,
+            txMaxAmount: ui.adminTxMaxAmount
           })
         : renderAdminLoginScreen({
             user,
@@ -578,6 +643,37 @@ function attachGlobalEvents() {
           break;
         case "admin-tab":
           ui.adminTab = target.dataset.tab;
+          if (ui.adminTab !== "members") {
+            ui.adminSelectedMemberId = "";
+          }
+          renderApp();
+          break;
+        case "admin-user-status":
+          ui.adminUserStatusFilter = target.dataset.status || "ALL";
+          renderApp();
+          break;
+        case "admin-open-member":
+          ui.adminTab = "members";
+          ui.adminSelectedMemberId = target.dataset.id || "";
+          window.scrollTo({ top: 0, behavior: "instant" });
+          renderApp();
+          break;
+        case "admin-close-member":
+          ui.adminSelectedMemberId = "";
+          renderApp();
+          break;
+        case "admin-dep-status":
+          ui.adminDepositStatusFilter = target.dataset.status || "ALL";
+          renderApp();
+          break;
+        case "admin-clear-tx-filters":
+          ui.adminTxSearch = "";
+          ui.adminTxMemberFilter = "ALL";
+          ui.adminTxStatusFilter = "ALL";
+          ui.adminTxDateFrom = "";
+          ui.adminTxDateTo = "";
+          ui.adminTxMinAmount = "";
+          ui.adminTxMaxAmount = "";
           renderApp();
           break;
         case "admin-run-distribution": {
@@ -591,6 +687,10 @@ function attachGlobalEvents() {
           break;
         case "admin-open-reject-dep":
           ui.modal = { type: "reject-dep", id: target.dataset.id };
+          renderApp();
+          break;
+        case "admin-open-fail-dep":
+          ui.modal = { type: "fail-dep", id: target.dataset.id };
           renderApp();
           break;
         case "admin-open-update-balance":
@@ -787,7 +887,8 @@ function attachGlobalEvents() {
       } else if (form.id === "form-admin-approve-dep") {
         const newBal = await repository.approveDeposit(form.dataset.id, {
           creditAmountKes: data.get("creditAmountKes"),
-          note: data.get("note")
+          note: data.get("note"),
+          verified: data.get("verified") === "on"
         });
         ui.modal = null;
         showToast(`Deposit approved! Member balance updated to ${formatKes(newBal)}.`);
@@ -795,7 +896,12 @@ function attachGlobalEvents() {
       } else if (form.id === "form-admin-reject-dep") {
         await repository.rejectDeposit(form.dataset.id, data.get("reason"));
         ui.modal = null;
-        showToast("M-Pesa deposit rejected.");
+        showToast("M-Pesa deposit rejected and logged.");
+        renderApp();
+      } else if (form.id === "form-admin-fail-dep") {
+        await repository.markDepositFailed(form.dataset.id, data.get("reason"));
+        ui.modal = null;
+        showToast("M-Pesa deposit marked as Failed.");
         renderApp();
       } else if (form.id === "form-admin-update-balance") {
         const updatedBal = await repository.adminUpdateUserBalance({
@@ -835,36 +941,42 @@ function attachGlobalEvents() {
     }
   });
 
+  const rerenderKeepFocus = (id, pos = null) => {
+    renderApp();
+    const next = document.getElementById(id);
+    if (next) {
+      next.focus();
+      if (pos !== null && typeof next.setSelectionRange === "function") {
+        try {
+          next.setSelectionRange(pos, pos);
+        } catch {
+          // Date and number inputs do not support setSelectionRange.
+        }
+      }
+    }
+  };
+
   document.addEventListener("input", (event) => {
     const el = event.target;
     if (!(el instanceof HTMLInputElement)) return;
     if (el.id === "market-search") {
       ui.marketSearch = el.value;
-      const pos = el.selectionStart;
-      renderApp();
-      const next = document.getElementById("market-search");
-      if (next) {
-        next.focus();
-        next.setSelectionRange(pos, pos);
-      }
+      rerenderKeepFocus("market-search", el.selectionStart);
     } else if (el.id === "admin-user-search") {
       ui.adminUserSearch = el.value;
-      const pos = el.selectionStart;
-      renderApp();
-      const next = document.getElementById("admin-user-search");
-      if (next) {
-        next.focus();
-        next.setSelectionRange(pos, pos);
-      }
+      rerenderKeepFocus("admin-user-search", el.selectionStart);
+    } else if (el.id === "admin-deposit-search") {
+      ui.adminDepositSearch = el.value;
+      rerenderKeepFocus("admin-deposit-search", el.selectionStart);
     } else if (el.id === "admin-tx-search") {
       ui.adminTxSearch = el.value;
-      const pos = el.selectionStart;
-      renderApp();
-      const next = document.getElementById("admin-tx-search");
-      if (next) {
-        next.focus();
-        next.setSelectionRange(pos, pos);
-      }
+      rerenderKeepFocus("admin-tx-search", el.selectionStart);
+    } else if (el.id === "admin-tx-min-amount") {
+      ui.adminTxMinAmount = el.value;
+      rerenderKeepFocus("admin-tx-min-amount", el.selectionStart);
+    } else if (el.id === "admin-tx-max-amount") {
+      ui.adminTxMaxAmount = el.value;
+      rerenderKeepFocus("admin-tx-max-amount", el.selectionStart);
     } else if (el.id === "calc-price") {
       ui.calcPrice = el.value;
       refreshCalculatorSummaryOnly();
@@ -874,6 +986,27 @@ function attachGlobalEvents() {
     } else if (el.id === "calc-days") {
       ui.calcDays = el.value;
       refreshCalculatorSummaryOnly();
+    }
+  });
+
+  document.addEventListener("change", (event) => {
+    const el = event.target;
+    if (el instanceof HTMLSelectElement) {
+      if (el.id === "admin-tx-member") {
+        ui.adminTxMemberFilter = el.value;
+        rerenderKeepFocus("admin-tx-member");
+      } else if (el.id === "admin-tx-status") {
+        ui.adminTxStatusFilter = el.value;
+        rerenderKeepFocus("admin-tx-status");
+      }
+    } else if (el instanceof HTMLInputElement) {
+      if (el.id === "admin-tx-date-from") {
+        ui.adminTxDateFrom = el.value;
+        rerenderKeepFocus("admin-tx-date-from");
+      } else if (el.id === "admin-tx-date-to") {
+        ui.adminTxDateTo = el.value;
+        rerenderKeepFocus("admin-tx-date-to");
+      }
     }
   });
 

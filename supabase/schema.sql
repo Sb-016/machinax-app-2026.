@@ -108,6 +108,7 @@ create index if not exists idx_user_machines_user on public.user_machines(user_i
 create table if not exists public.transactions (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles(id) on delete cascade,
+  deposit_id uuid,
   type text not null,
   amount_kes numeric(14,2) not null,
   balance_after_kes numeric(14,2) not null,
@@ -118,7 +119,11 @@ create table if not exists public.transactions (
   created_at timestamptz not null default now()
 );
 
+alter table public.transactions add column if not exists deposit_id uuid;
 create index if not exists idx_transactions_user on public.transactions(user_id, created_at desc);
+create index if not exists idx_transactions_created_at on public.transactions(created_at desc);
+create index if not exists idx_transactions_reference_code on public.transactions(reference_code);
+create unique index if not exists idx_transactions_deposit_id_unique on public.transactions(deposit_id) where deposit_id is not null;
 
 -- 7. M-PESA DEPOSITS (Submitted by member via Send Money 0748185616; credited only on admin approval)
 create table if not exists public.deposits (
@@ -134,13 +139,21 @@ create table if not exists public.deposits (
   admin_note text not null default '',
   created_at timestamptz not null default now(),
   verified_at timestamptz,
-  verified_by uuid references public.profiles(id)
+  verified_by uuid references public.profiles(id),
+  verified_by_name text not null default ''
 );
 
 alter table public.deposits alter column status set default 'PENDING_CONFIRMATION';
 alter table public.deposits add column if not exists admin_note text not null default '';
+alter table public.deposits add column if not exists verified_by_name text not null default '';
 
 create index if not exists idx_deposits_user on public.deposits(user_id, created_at desc);
+create index if not exists idx_deposits_status_created on public.deposits(status, created_at desc);
+create unique index if not exists idx_deposits_verified_code_unique
+  on public.deposits (upper(regexp_replace(trim(mpesa_receipt_number), '\s+', '', 'g')))
+  where status in ('VERIFIED_CREDITED', 'APPROVED')
+    and mpesa_receipt_number is not null
+    and length(trim(mpesa_receipt_number)) > 0;
 
 -- 8. WITHDRAWALS
 create table if not exists public.withdrawals (
@@ -221,14 +234,44 @@ create table if not exists public.audit_logs (
   id uuid primary key default gen_random_uuid(),
   actor_id uuid,
   actor_role text not null,
+  actor_name text not null default '',
+  actor_email text not null default '',
   action text not null,
   target_entity text not null,
   details text not null,
+  metadata jsonb not null default '{}'::jsonb,
   checksum text not null,
   created_at timestamptz not null default now()
 );
 
+alter table public.audit_logs add column if not exists actor_name text not null default '';
+alter table public.audit_logs add column if not exists actor_email text not null default '';
+alter table public.audit_logs add column if not exists metadata jsonb not null default '{}'::jsonb;
+
 create index if not exists idx_audit_logs_created on public.audit_logs(created_at desc);
+
+create or replace function public.prevent_immutable_record_mutation()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+begin
+  raise exception 'Table % is immutable; updates and deletes are prohibited.', tg_table_name;
+end;
+$fn$;
+
+drop trigger if exists trg_immutable_transactions on public.transactions;
+create trigger trg_immutable_transactions
+  before update or delete on public.transactions
+  for each row
+  execute function public.prevent_immutable_record_mutation();
+
+drop trigger if exists trg_immutable_audit_logs on public.audit_logs;
+create trigger trg_immutable_audit_logs
+  before update or delete on public.audit_logs
+  for each row
+  execute function public.prevent_immutable_record_mutation();
 
 -- =====================================================================
 -- HELPER ROLE & INTEGRITY FUNCTIONS
@@ -761,8 +804,11 @@ begin
     raise exception 'Enter a valid M-Pesa confirmation code (6-20 letters and numbers).';
   end if;
 
-  if exists (select 1 from public.deposits where mpesa_receipt_number = v_code) then
-    raise exception 'M-Pesa confirmation code % has already been submitted.', v_code;
+  if exists (
+    select 1 from public.deposits
+    where upper(regexp_replace(trim(coalesce(mpesa_receipt_number, '')), '\s+', '', 'g')) = v_code
+  ) then
+    raise exception 'Duplicate M-Pesa transaction code % has already been submitted.', v_code;
   end if;
 
   insert into public.deposits (
@@ -779,13 +825,24 @@ begin
     'DEPOSIT'
   );
 
-  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
-  values (
+  insert into public.audit_logs (
+    actor_id, actor_role, actor_name, actor_email, action, target_entity, details, metadata, checksum
+  ) values (
     v_uid,
     coalesce(v_profile.role, 'member'),
+    v_profile.full_name,
+    v_profile.email,
     'DEPOSIT_SUBMITTED',
     v_dep_id::text,
-    'Submitted manual M-Pesa deposit ' || v_code || ' for KSh ' || v_amount,
+    'Member ' || v_profile.full_name || ' (' || v_profile.member_id || ') submitted M-Pesa code ' || v_code || ' for KSh ' || v_amount,
+    jsonb_build_object(
+      'deposit_id', v_dep_id,
+      'user_id', v_uid,
+      'member_id', v_profile.member_id,
+      'mpesa_code', v_code,
+      'sender_phone', v_phone,
+      'amount_kes', v_amount
+    ),
     encode(digest(v_dep_id::text || '|SUBMITTED|' || v_code, 'sha256'), 'hex')
   );
 
@@ -793,10 +850,12 @@ begin
 end;
 $fn$;
 
+drop function if exists public.admin_approve_deposit(uuid, numeric, text);
 create or replace function public.admin_approve_deposit(
   p_deposit_id uuid,
   p_credit_amount numeric default null,
-  p_note text default ''
+  p_note text default '',
+  p_verified boolean default false
 )
 returns numeric
 language plpgsql
@@ -805,24 +864,50 @@ set search_path = public, extensions
 as $fn$
 declare
   v_uid uuid := auth.uid();
+  v_admin public.profiles%rowtype;
+  v_member public.profiles%rowtype;
   v_dep public.deposits%rowtype;
+  v_code text;
   v_credit numeric(14,2);
   v_new_bal numeric(14,2);
   v_note text := trim(coalesce(p_note, ''));
+  v_now timestamptz := now();
 begin
   if not public.is_finance_admin() then
     raise exception 'Finance or Super Admin role required.';
+  end if;
+  if not coalesce(p_verified, false) then
+    raise exception 'Transaction verification confirmation is required before approving a deposit.';
+  end if;
+
+  select * into v_admin from public.profiles where id = v_uid;
+  if not found or v_admin.is_suspended then
+    raise exception 'Approving admin account is inactive or suspended.';
   end if;
 
   select * into v_dep from public.deposits where id = p_deposit_id for update;
   if not found then
     raise exception 'Deposit record not found.';
   end if;
-  if v_dep.status = 'VERIFIED_CREDITED' then
+  if v_dep.status in ('VERIFIED_CREDITED', 'APPROVED') then
     raise exception 'This deposit has already been approved and credited.';
   end if;
-  if v_dep.status = 'REJECTED' then
-    raise exception 'Rejected deposits cannot be approved.';
+  if v_dep.status in ('REJECTED', 'FAILED') then
+    raise exception 'Finalized (% ) deposits cannot be approved.', v_dep.status;
+  end if;
+
+  v_code := upper(regexp_replace(trim(coalesce(v_dep.mpesa_receipt_number, '')), '\s+', '', 'g'));
+  if v_code <> '' and exists (
+    select 1 from public.deposits
+    where id <> p_deposit_id
+      and upper(regexp_replace(trim(coalesce(mpesa_receipt_number, '')), '\s+', '', 'g')) = v_code
+      and status in ('VERIFIED_CREDITED', 'APPROVED')
+  ) then
+    raise exception 'Duplicate M-Pesa transaction code % has already been approved.', v_code;
+  end if;
+
+  if exists (select 1 from public.transactions where deposit_id = p_deposit_id) then
+    raise exception 'This deposit has already been credited once to the member wallet.';
   end if;
 
   v_credit := round(coalesce(p_credit_amount, v_dep.amount_kes), 2);
@@ -830,10 +915,12 @@ begin
     raise exception 'Credit amount must be greater than zero.';
   end if;
 
+  select * into v_member from public.profiles where id = v_dep.user_id;
+
   update public.wallets
   set available_balance_kes = available_balance_kes + v_credit,
       verified_deposits_kes = verified_deposits_kes + v_credit,
-      updated_at = now()
+      updated_at = v_now
   where user_id = v_dep.user_id
   returning available_balance_kes into v_new_bal;
 
@@ -845,39 +932,62 @@ begin
   set status = 'VERIFIED_CREDITED',
       amount_kes = v_credit,
       admin_note = v_note,
-      verified_at = now(),
-      verified_by = v_uid
-  where id = p_deposit_id;
+      verified_at = v_now,
+      verified_by = v_uid,
+      verified_by_name = coalesce(v_admin.full_name, v_admin.email)
+  where id = p_deposit_id
+    and status not in ('VERIFIED_CREDITED', 'APPROVED', 'REJECTED', 'FAILED');
+
+  if not found then
+    raise exception 'Deposit status changed concurrently; approval aborted.';
+  end if;
 
   insert into public.transactions (
-    user_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
+    user_id, deposit_id, type, amount_kes, balance_after_kes, status, reference_code, description, immutable_hash
   ) values (
     v_dep.user_id,
+    p_deposit_id,
     'DEPOSIT',
     v_credit,
     v_new_bal,
     'VERIFIED',
-    coalesce(nullif(v_dep.mpesa_receipt_number, ''), v_dep.id::text),
-    'Admin verified M-Pesa deposit (' || coalesce(nullif(v_dep.mpesa_receipt_number, ''), 'MANUAL') || ')' || case when v_note <> '' then ' • ' || v_note else '' end,
-    encode(digest(p_deposit_id::text || '|VERIFIED|' || v_credit::text || '|' || coalesce(v_dep.mpesa_receipt_number, ''), 'sha256'), 'hex')
+    coalesce(nullif(v_code, ''), v_dep.id::text),
+    'Admin verified M-Pesa deposit (' || coalesce(nullif(v_code, ''), 'MANUAL') || ') approved by ' || coalesce(v_admin.full_name, v_admin.email) || case when v_note <> '' then ' • ' || v_note else '' end,
+    encode(digest(p_deposit_id::text || '|VERIFIED|' || v_credit::text || '|' || coalesce(v_code, ''), 'sha256'), 'hex')
   );
 
   insert into public.notifications (user_id, title, message, category)
   values (
     v_dep.user_id,
     'Deposit Approved & Balance Updated',
-    'Your M-Pesa deposit (' || coalesce(nullif(v_dep.mpesa_receipt_number, ''), 'MANUAL') || ') of KSh ' || v_credit || ' was approved by admin. Available balance: KSh ' || v_new_bal || '.',
+    'Your M-Pesa deposit (' || coalesce(nullif(v_code, ''), 'MANUAL') || ') of KSh ' || v_credit || ' was approved by admin. Available balance: KSh ' || v_new_bal || '.',
     'DEPOSIT'
   );
 
-  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
-  values (
+  insert into public.audit_logs (
+    actor_id, actor_role, actor_name, actor_email, action, target_entity, details, metadata, checksum
+  ) values (
     v_uid,
-    public.current_user_role(),
+    v_admin.role,
+    v_admin.full_name,
+    v_admin.email,
     'DEPOSIT_APPROVED',
     p_deposit_id::text,
-    'Approved deposit ' || coalesce(v_dep.mpesa_receipt_number, p_deposit_id::text) || ' for KSh ' || v_credit,
-    encode(digest(p_deposit_id::text || '|APPROVED|' || v_credit::text, 'sha256'), 'hex')
+    'Approved deposit ' || coalesce(nullif(v_code, ''), p_deposit_id::text) || ' (KSh ' || v_credit || ') for ' || coalesce(v_member.full_name, v_dep.user_id::text) || ' by ' || v_admin.full_name || ' (' || v_admin.email || ') at ' || to_char(v_now at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS UTC') || case when v_note <> '' then ' • Note: ' || v_note else '' end,
+    jsonb_build_object(
+      'deposit_id', p_deposit_id,
+      'user_id', v_dep.user_id,
+      'member_id', coalesce(v_member.member_id, ''),
+      'mpesa_code', coalesce(v_code, ''),
+      'amount_kes', v_credit,
+      'approved_by_id', v_uid,
+      'approved_by_name', v_admin.full_name,
+      'approved_by_email', v_admin.email,
+      'approved_at', v_now,
+      'note', v_note,
+      'verified', true
+    ),
+    encode(digest(p_deposit_id::text || '|APPROVED|' || v_credit::text || '|' || v_uid::text, 'sha256'), 'hex')
   );
 
   return v_new_bal;
@@ -895,8 +1005,11 @@ set search_path = public, extensions
 as $fn$
 declare
   v_uid uuid := auth.uid();
+  v_admin public.profiles%rowtype;
+  v_member public.profiles%rowtype;
   v_dep public.deposits%rowtype;
   v_reason text := trim(coalesce(p_reason, ''));
+  v_now timestamptz := now();
 begin
   if not public.is_finance_admin() then
     raise exception 'Finance or Super Admin role required.';
@@ -905,19 +1018,23 @@ begin
     raise exception 'Provide a rejection reason (min 4 chars).';
   end if;
 
+  select * into v_admin from public.profiles where id = v_uid;
   select * into v_dep from public.deposits where id = p_deposit_id for update;
   if not found then
     raise exception 'Deposit record not found.';
   end if;
-  if v_dep.status in ('VERIFIED_CREDITED', 'REJECTED') then
+  if v_dep.status in ('VERIFIED_CREDITED', 'APPROVED', 'REJECTED', 'FAILED') then
     raise exception 'Cannot reject an already finalized deposit.';
   end if;
+
+  select * into v_member from public.profiles where id = v_dep.user_id;
 
   update public.deposits
   set status = 'REJECTED',
       failure_reason = v_reason,
-      verified_at = now(),
-      verified_by = v_uid
+      verified_at = v_now,
+      verified_by = v_uid,
+      verified_by_name = coalesce(v_admin.full_name, v_admin.email)
   where id = p_deposit_id;
 
   insert into public.notifications (user_id, title, message, category)
@@ -928,14 +1045,106 @@ begin
     'DEPOSIT'
   );
 
-  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
-  values (
+  insert into public.audit_logs (
+    actor_id, actor_role, actor_name, actor_email, action, target_entity, details, metadata, checksum
+  ) values (
     v_uid,
-    public.current_user_role(),
+    coalesce(v_admin.role, public.current_user_role()),
+    coalesce(v_admin.full_name, ''),
+    coalesce(v_admin.email, ''),
     'DEPOSIT_REJECTED',
     p_deposit_id::text,
-    v_reason,
-    encode(digest(p_deposit_id::text || '|REJECTED|' || v_reason, 'sha256'), 'hex')
+    'Rejected deposit ' || coalesce(nullif(v_dep.mpesa_receipt_number, ''), p_deposit_id::text) || ' (KSh ' || v_dep.amount_kes || ') for ' || coalesce(v_member.full_name, v_dep.user_id::text) || ' by ' || coalesce(v_admin.full_name, v_admin.email) || ' at ' || to_char(v_now at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS UTC') || ' • Reason: ' || v_reason,
+    jsonb_build_object(
+      'deposit_id', p_deposit_id,
+      'user_id', v_dep.user_id,
+      'member_id', coalesce(v_member.member_id, ''),
+      'mpesa_code', coalesce(v_dep.mpesa_receipt_number, ''),
+      'amount_kes', v_dep.amount_kes,
+      'rejected_by_id', v_uid,
+      'rejected_by_name', coalesce(v_admin.full_name, ''),
+      'rejected_by_email', coalesce(v_admin.email, ''),
+      'rejected_at', v_now,
+      'rejection_reason', v_reason
+    ),
+    encode(digest(p_deposit_id::text || '|REJECTED|' || v_reason || '|' || v_uid::text, 'sha256'), 'hex')
+  );
+end;
+$fn$;
+
+create or replace function public.admin_mark_deposit_failed(
+  p_deposit_id uuid,
+  p_reason text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid uuid := auth.uid();
+  v_admin public.profiles%rowtype;
+  v_member public.profiles%rowtype;
+  v_dep public.deposits%rowtype;
+  v_reason text := trim(coalesce(p_reason, ''));
+  v_now timestamptz := now();
+begin
+  if not public.is_finance_admin() then
+    raise exception 'Finance or Super Admin role required.';
+  end if;
+  if length(v_reason) < 4 then
+    raise exception 'Provide a failure reason (min 4 chars).';
+  end if;
+
+  select * into v_admin from public.profiles where id = v_uid;
+  select * into v_dep from public.deposits where id = p_deposit_id for update;
+  if not found then
+    raise exception 'Deposit record not found.';
+  end if;
+  if v_dep.status in ('VERIFIED_CREDITED', 'APPROVED', 'REJECTED', 'FAILED') then
+    raise exception 'Cannot mark an already finalized deposit as failed.';
+  end if;
+
+  select * into v_member from public.profiles where id = v_dep.user_id;
+
+  update public.deposits
+  set status = 'FAILED',
+      failure_reason = v_reason,
+      verified_at = v_now,
+      verified_by = v_uid,
+      verified_by_name = coalesce(v_admin.full_name, v_admin.email)
+  where id = p_deposit_id;
+
+  insert into public.notifications (user_id, title, message, category)
+  values (
+    v_dep.user_id,
+    'M-Pesa Deposit Failed',
+    'Your M-Pesa deposit submission (' || coalesce(nullif(v_dep.mpesa_receipt_number, ''), v_dep.id::text) || ') could not be confirmed and was marked Failed: ' || v_reason,
+    'DEPOSIT'
+  );
+
+  insert into public.audit_logs (
+    actor_id, actor_role, actor_name, actor_email, action, target_entity, details, metadata, checksum
+  ) values (
+    v_uid,
+    coalesce(v_admin.role, public.current_user_role()),
+    coalesce(v_admin.full_name, ''),
+    coalesce(v_admin.email, ''),
+    'DEPOSIT_FAILED',
+    p_deposit_id::text,
+    'Marked deposit ' || coalesce(nullif(v_dep.mpesa_receipt_number, ''), p_deposit_id::text) || ' (KSh ' || v_dep.amount_kes || ') FAILED for ' || coalesce(v_member.full_name, v_dep.user_id::text) || ' by ' || coalesce(v_admin.full_name, v_admin.email) || ' • Reason: ' || v_reason,
+    jsonb_build_object(
+      'deposit_id', p_deposit_id,
+      'user_id', v_dep.user_id,
+      'mpesa_code', coalesce(v_dep.mpesa_receipt_number, ''),
+      'amount_kes', v_dep.amount_kes,
+      'marked_by_id', v_uid,
+      'marked_by_name', coalesce(v_admin.full_name, ''),
+      'marked_by_email', coalesce(v_admin.email, ''),
+      'marked_at', v_now,
+      'failure_reason', v_reason
+    ),
+    encode(digest(p_deposit_id::text || '|FAILED|' || v_reason || '|' || v_uid::text, 'sha256'), 'hex')
   );
 end;
 $fn$;
@@ -952,6 +1161,7 @@ set search_path = public, extensions
 as $fn$
 declare
   v_uid uuid := auth.uid();
+  v_admin public.profiles%rowtype;
   v_wallet public.wallets%rowtype;
   v_new_bal numeric(14,2);
   v_delta numeric(14,2);
@@ -967,6 +1177,7 @@ begin
     raise exception 'Enter a clear reason or M-Pesa reference (min 4 chars).';
   end if;
 
+  select * into v_admin from public.profiles where id = v_uid;
   select * into v_wallet from public.wallets where user_id = p_target_user_id for update;
   if not found then
     raise exception 'Target member wallet not found.';
@@ -991,7 +1202,7 @@ begin
       v_new_bal,
       'VERIFIED',
       'BAL-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
-      'Manual admin balance update: ' || v_reason,
+      'Manual admin balance update by ' || coalesce(v_admin.full_name, v_admin.email) || ': ' || v_reason,
       encode(digest(p_target_user_id::text || '|' || v_new_bal::text || '|' || now()::text, 'sha256'), 'hex')
     );
   end if;
@@ -1004,13 +1215,22 @@ begin
     'WALLET'
   );
 
-  insert into public.audit_logs (actor_id, actor_role, action, target_entity, details, checksum)
-  values (
+  insert into public.audit_logs (
+    actor_id, actor_role, actor_name, actor_email, action, target_entity, details, metadata, checksum
+  ) values (
     v_uid,
-    public.current_user_role(),
+    coalesce(v_admin.role, public.current_user_role()),
+    coalesce(v_admin.full_name, ''),
+    coalesce(v_admin.email, ''),
     'ADMIN_BALANCE_UPDATED',
     p_target_user_id::text,
-    'Balance changed from KSh ' || v_wallet.available_balance_kes || ' to KSh ' || v_new_bal || ' (' || v_reason || ')',
+    'Balance changed from KSh ' || v_wallet.available_balance_kes || ' to KSh ' || v_new_bal || ' by ' || coalesce(v_admin.full_name, v_admin.email) || ' (' || v_reason || ')',
+    jsonb_build_object(
+      'target_user_id', p_target_user_id,
+      'previous_balance_kes', v_wallet.available_balance_kes,
+      'new_balance_kes', v_new_bal,
+      'reason', v_reason
+    ),
     encode(digest(p_target_user_id::text || '|BAL|' || v_new_bal::text, 'sha256'), 'hex')
   );
 

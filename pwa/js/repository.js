@@ -93,10 +93,16 @@ function mapContractRow(row) {
   };
 }
 
-function mapTxRow(row) {
+function mapTxRow(row, userMap) {
+  const member = userMap?.get(row.user_id);
   return {
     id: row.id,
     userId: row.user_id,
+    depositId: row.deposit_id || null,
+    memberId: member?.memberId || "",
+    userName: member?.fullName || "Member",
+    userPhone: member?.phoneNumber || "",
+    userEmail: member?.email || "",
     type: row.type,
     amountKes: Number(row.amount_kes),
     balanceAfterKes: Number(row.balance_after_kes),
@@ -109,10 +115,15 @@ function mapTxRow(row) {
 }
 
 function mapDepositRow(row, userMap) {
+  const member = userMap?.get(row.user_id);
+  const verifier = row.verified_by ? userMap?.get(row.verified_by) : null;
   return {
     id: row.id,
     userId: row.user_id,
-    userName: userMap?.get(row.user_id)?.fullName || "Member",
+    memberId: member?.memberId || "",
+    userName: member?.fullName || "Member",
+    userPhone: member?.phoneNumber || row.mpesa_phone || "",
+    userEmail: member?.email || "",
     mpesaPhone: row.mpesa_phone,
     amountKes: Number(row.amount_kes),
     checkoutRequestId: row.checkout_request_id || "",
@@ -122,7 +133,9 @@ function mapDepositRow(row, userMap) {
     failureReason: row.failure_reason || "",
     adminNote: row.admin_note || "",
     createdAt: new Date(row.created_at).getTime(),
-    verifiedAt: row.verified_at ? new Date(row.verified_at).getTime() : null
+    verifiedAt: row.verified_at ? new Date(row.verified_at).getTime() : null,
+    verifiedBy: row.verified_by || null,
+    verifiedByName: row.verified_by_name || verifier?.fullName || verifier?.email || ""
   };
 }
 
@@ -204,9 +217,12 @@ function mapAuditRow(row) {
     id: row.id,
     actorId: row.actor_id,
     actorRole: row.actor_role,
+    actorName: row.actor_name || "",
+    actorEmail: row.actor_email || "",
     action: row.action,
     targetEntity: row.target_entity,
     details: row.details,
+    metadata: row.metadata || {},
     checksum: row.checksum,
     createdAt: new Date(row.created_at).getTime()
   };
@@ -371,15 +387,15 @@ export class MachinaxSupabaseRepository {
       ] = await Promise.all([
         this.client.from("profiles").select("*").order("created_at", { ascending: false }),
         this.client.from("wallets").select("*"),
-        this.client.from("user_machines").select("*").order("purchased_at", { ascending: false }),
-        this.client.from("transactions").select("*").order("created_at", { ascending: false }).limit(200),
-        this.client.from("deposits").select("*").order("created_at", { ascending: false }).limit(100),
-        this.client.from("withdrawals").select("*").order("requested_at", { ascending: false }).limit(100),
+        this.client.from("user_machines").select("*").order("purchased_at", { ascending: false }).limit(1000),
+        this.client.from("transactions").select("*").order("created_at", { ascending: false }).limit(1000),
+        this.client.from("deposits").select("*").order("created_at", { ascending: false }).limit(500),
+        this.client.from("withdrawals").select("*").order("requested_at", { ascending: false }).limit(500),
         this.client.from("referrals").select("*").order("created_at", { ascending: false }),
         this.client.from("notifications").select("*").eq("user_id", currentUser.id).order("created_at", { ascending: false }),
         this.client.from("support_tickets").select("*").order("created_at", { ascending: false }),
         this.client.from("announcements").select("*").order("created_at", { ascending: false }),
-        this.client.from("audit_logs").select("*").order("created_at", { ascending: false }).limit(100)
+        this.client.from("audit_logs").select("*").order("created_at", { ascending: false }).limit(300)
       ]);
 
       const walletMap = new Map((allWalletsRes.data || []).map((w) => [w.user_id, w]));
@@ -387,7 +403,7 @@ export class MachinaxSupabaseRepository {
       const userMap = new Map(next.users.map((u) => [u.id, u]));
 
       next.userMachines = (umRes.data || []).map(mapContractRow);
-      next.transactions = (txRes.data || []).map(mapTxRow);
+      next.transactions = (txRes.data || []).map((t) => mapTxRow(t, userMap));
       next.deposits = (depRes.data || []).map((d) => mapDepositRow(d, userMap));
       next.withdrawals = (wdRes.data || []).map((w) => mapWithdrawalRow(w, userMap));
       next.referrals = (refRes.data || []).map((r) => mapReferralRow(r, userMap));
@@ -410,7 +426,7 @@ export class MachinaxSupabaseRepository {
       next.users = [currentUser];
       const userMap = new Map([[currentUser.id, currentUser]]);
       next.userMachines = (umRes.data || []).map(mapContractRow);
-      next.transactions = (txRes.data || []).map(mapTxRow);
+      next.transactions = (txRes.data || []).map((t) => mapTxRow(t, userMap));
       next.deposits = (depRes.data || []).map((d) => mapDepositRow(d, userMap));
       next.withdrawals = (wdRes.data || []).map((w) => mapWithdrawalRow(w, userMap));
       next.referrals = (refRes.data || []).map((r) => mapReferralRow(r, userMap));
@@ -748,12 +764,39 @@ export class MachinaxSupabaseRepository {
     await this.refresh();
   }
 
-  async approveDeposit(depositId, { creditAmountKes = null, note = "" } = {}) {
+  async approveDeposit(depositId, { creditAmountKes = null, note = "", verified = false } = {}) {
     const client = await this.ensureClient();
+    if (verified !== true) {
+      throw new Error("Transaction verification confirmation is required before approving a deposit.");
+    }
+    const targetDep = this.state.deposits.find((d) => d.id === depositId);
+    if (targetDep) {
+      const st = targetDep.status;
+      if (st === "VERIFIED_CREDITED" || st === "APPROVED") {
+        throw new Error("This deposit has already been approved and credited.");
+      }
+      if (st === "REJECTED" || st === "FAILED") {
+        throw new Error(`Finalized (${st}) deposits cannot be approved.`);
+      }
+      const normCode = String(targetDep.mpesaReceiptNumber || "").trim().replace(/\s+/g, "").toUpperCase();
+      if (normCode) {
+        const duplicate = this.state.deposits.find(
+          (d) =>
+            d.id !== depositId &&
+            (d.status === "VERIFIED_CREDITED" || d.status === "APPROVED") &&
+            String(d.mpesaReceiptNumber || "").trim().replace(/\s+/g, "").toUpperCase() === normCode
+        );
+        if (duplicate) {
+          throw new Error(`Duplicate M-Pesa transaction code ${normCode} has already been approved.`);
+        }
+      }
+    }
+
     const res = await client.rpc("admin_approve_deposit", {
       p_deposit_id: depositId,
       p_credit_amount: creditAmountKes !== null && creditAmountKes !== "" ? Number(creditAmountKes) : null,
-      p_note: String(note || "").trim()
+      p_note: String(note || "").trim(),
+      p_verified: true
     });
     const newBalance = assertOk(res, "Unable to approve M-Pesa deposit.");
     await this.refresh();
@@ -762,11 +805,29 @@ export class MachinaxSupabaseRepository {
 
   async rejectDeposit(depositId, reason) {
     const client = await this.ensureClient();
+    const cleanReason = String(reason || "").trim();
+    if (cleanReason.length < 4) {
+      throw new Error("Provide a rejection reason (at least 4 characters).");
+    }
     const res = await client.rpc("admin_reject_deposit", {
       p_deposit_id: depositId,
-      p_reason: String(reason || "").trim()
+      p_reason: cleanReason
     });
     assertOk(res, "Unable to reject M-Pesa deposit.");
+    await this.refresh();
+  }
+
+  async markDepositFailed(depositId, reason) {
+    const client = await this.ensureClient();
+    const cleanReason = String(reason || "").trim();
+    if (cleanReason.length < 4) {
+      throw new Error("Provide a failure reason (at least 4 characters).");
+    }
+    const res = await client.rpc("admin_mark_deposit_failed", {
+      p_deposit_id: depositId,
+      p_reason: cleanReason
+    });
+    assertOk(res, "Unable to mark M-Pesa deposit as failed.");
     await this.refresh();
   }
 
@@ -912,15 +973,19 @@ export class MachinaxSupabaseRepository {
     const deps = this.state.deposits;
     const wds = this.state.withdrawals;
     const cfg = this.state.platformConfig;
+    const catalog = this.state.machines;
 
+    const activeMembers = users.filter((u) => !u.isSuspended);
     const buyers = new Set(contracts.map((c) => c.userId)).size;
     const activeContracts = contracts.filter((c) => !c.isCompleted);
     const pendingDeps = deps.filter((d) =>
-      d.status === "PENDING_CONFIRMATION" || d.status === "STK_PUSH_SENT" || d.status === "CALLBACK_RECEIVED"
+      d.status === "PENDING_CONFIRMATION" || d.status === "STK_PUSH_SENT" || d.status === "CALLBACK_RECEIVED" || d.status === "PENDING"
     );
-    const verifiedDepsSum = deps
-      .filter((d) => d.status === "VERIFIED_CREDITED")
-      .reduce((sum, d) => sum + d.amountKes, 0);
+    const approvedDeps = deps.filter((d) => d.status === "VERIFIED_CREDITED" || d.status === "APPROVED");
+    const rejectedDeps = deps.filter((d) => d.status === "REJECTED");
+    const failedDeps = deps.filter((d) => d.status === "FAILED");
+
+    const approvedDepsSum = approvedDeps.reduce((sum, d) => sum + d.amountKes, 0);
     const pendingWds = wds.filter((w) => w.status === "PENDING_APPROVAL");
     const approvedWds = wds.filter((w) => w.status === "APPROVED");
     const paidWdsSum = wds.filter((w) => w.status === "PAID").reduce((sum, w) => sum + w.amountKes, 0);
@@ -932,15 +997,30 @@ export class MachinaxSupabaseRepository {
 
     return {
       totalRegisteredUsers: users.length,
+      activeMembersCount: activeMembers.length,
+      suspendedMembersCount: users.length - activeMembers.length,
       verifiedUsers: users.filter((u) => u.verificationStatus === "VERIFIED").length,
       machineBuyers: buyers,
       activeInvestmentsCount: activeContracts.length,
-      totalVerifiedInvestmentPaymentsKes: verifiedDepsSum,
+      activeCatalogPackagesCount: catalog.filter((m) => m.isActive).length,
+      totalCatalogPackagesCount: catalog.length,
+      totalDepositsCount: deps.length,
+      totalDepositsAmountKes: deps.reduce((sum, d) => sum + d.amountKes, 0),
+      approvedDepositsCount: approvedDeps.length,
+      approvedDepositsAmountKes: approvedDepsSum,
+      rejectedDepositsCount: rejectedDeps.length,
+      rejectedDepositsAmountKes: rejectedDeps.reduce((sum, d) => sum + d.amountKes, 0),
+      failedDepositsCount: failedDeps.length,
+      failedDepositsAmountKes: failedDeps.reduce((sum, d) => sum + d.amountKes, 0),
+      totalVerifiedInvestmentPaymentsKes: approvedDepsSum,
       totalMachineSalesCount: contracts.length,
       totalMachineSalesVolumeKes: contracts.reduce((s, c) => s + c.purchasePriceKes, 0),
       pendingDepositsCount: pendingDeps.length,
       pendingDepositsAmountKes: pendingDeps.reduce((s, d) => s + d.amountKes, 0),
+      totalWithdrawalsCount: wds.length,
+      totalWithdrawalsAmountKes: wds.reduce((s, w) => s + w.amountKes, 0),
       pendingWithdrawalsCount: pendingWds.length,
+      pendingWithdrawalsAmountKes: pendingWds.reduce((s, w) => s + w.amountKes, 0),
       approvedWithdrawalsCount: approvedWds.length,
       completedPayoutsKes: paidWdsSum,
       verifiedBusinessRevenueKes: cfg.verifiedBusinessRevenueKes,

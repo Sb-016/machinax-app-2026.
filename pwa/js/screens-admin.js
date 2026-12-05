@@ -1,6 +1,7 @@
 import { ADMIN_ROLES, MPESA_DEPOSIT_PHONE } from "./seed.js";
 import {
   escapeHtml,
+  formatDateOnly,
   formatDateTime,
   formatKes,
   formatKesCompact,
@@ -9,9 +10,231 @@ import {
 import {
   kvRowHtml,
   pillHtml,
-  supabaseConfigNoticeHtml,
-  transactionCardHtml
+  supabaseConfigNoticeHtml
 } from "./illustrations.js";
+
+function normalizeDepositBucket(status) {
+  const s = String(status || "").toUpperCase();
+  if (s === "VERIFIED_CREDITED" || s === "APPROVED") return "APPROVED";
+  if (s === "REJECTED") return "REJECTED";
+  if (s === "FAILED") return "FAILED";
+  return "PENDING";
+}
+
+function depositBadgeMeta(status) {
+  const bucket = normalizeDepositBucket(status);
+  if (bucket === "APPROVED") return { bucket, label: "APPROVED", tone: "emerald" };
+  if (bucket === "REJECTED") return { bucket, label: "REJECTED", tone: "coral" };
+  if (bucket === "FAILED") return { bucket, label: "FAILED", tone: "coral" };
+  return { bucket: "PENDING", label: "PENDING", tone: "amber" };
+}
+
+function adminTxTypeLabel(type) {
+  const labels = {
+    DEPOSIT: "M-Pesa Deposit",
+    MACHINE_PURCHASE: "Machine Purchase",
+    REVENUE_DISTRIBUTION: "Verified Distribution",
+    WITHDRAWAL_REQUEST: "Withdrawal Request",
+    WITHDRAWAL_PAID: "Withdrawal Paid",
+    WITHDRAWAL_REFUND: "Withdrawal Refund",
+    REFERRAL_MARKETING_BONUS: "Marketing Referral Bonus",
+    ADMIN_BALANCE_CREDIT: "Admin Balance Credit",
+    ADMIN_BALANCE_DEBIT: "Admin Balance Adjustment"
+  };
+  return labels[type] || type;
+}
+
+function adminTxCardHtml(tx) {
+  const credits = ["DEPOSIT", "REVENUE_DISTRIBUTION", "REFERRAL_MARKETING_BONUS", "WITHDRAWAL_REFUND", "ADMIN_BALANCE_CREDIT"];
+  const isCredit = credits.includes(tx.type);
+  const st = String(tx.status || "").toUpperCase();
+  const tone = st === "VERIFIED" || st === "COMPLETED" || st === "APPROVED"
+    ? "emerald"
+    : st === "PENDING"
+      ? "amber"
+      : "coral";
+  return `
+    <div class="card col" style="gap:6px;">
+      <div class="row-between" style="align-items:flex-start;">
+        <div style="min-width:0;flex:1;">
+          <div class="fw-bold text-sm">${escapeHtml(adminTxTypeLabel(tx.type))}</div>
+          <div class="text-xs text-neon mono">${escapeHtml(tx.userName || "Member")}${tx.memberId ? ` (${escapeHtml(tx.memberId)})` : ""}</div>
+          <div class="text-xs text-sage">${escapeHtml(tx.userPhone || "No phone")} • ${escapeHtml(tx.userEmail || "No email")}</div>
+        </div>
+        <div style="text-align:right;flex-shrink:0;">
+          <div class="mono fw-bold ${isCredit ? "text-neon" : ""}">
+            ${isCredit ? "+" : "-"}${escapeHtml(formatKesCompact(tx.amountKes))}
+          </div>
+          <div style="margin-top:4px;">${pillHtml(tx.status, tone)}</div>
+        </div>
+      </div>
+      <div class="text-xs">${escapeHtml(tx.description)}</div>
+      <div class="row-between text-xs mono text-sage" style="flex-wrap:wrap;gap:6px;">
+        <span>Ref/M-Pesa: <strong class="text-neon">${escapeHtml(tx.referenceCode)}</strong></span>
+        <span>Bal After: ${escapeHtml(formatKes(tx.balanceAfterKes))}</span>
+      </div>
+      <div class="row-between text-xs mono text-sage" style="flex-wrap:wrap;gap:6px;">
+        <span>Tx ID: ${escapeHtml(tx.id)}</span>
+        <span>${escapeHtml(formatDateTime(tx.createdAt))}</span>
+      </div>
+      ${tx.userId ? `
+        <div class="row" style="margin-top:2px;">
+          <button class="btn btn-ghost btn-sm" data-action="admin-open-member" data-id="${escapeHtml(tx.userId)}">Open Member Profile</button>
+        </div>
+      ` : ""}
+    </div>`;
+}
+
+function depositCardHtml(d) {
+  const { bucket, label, tone } = depositBadgeMeta(d.status);
+  const isPending = bucket === "PENDING";
+  return `
+    <div class="card col">
+      <div class="row-between" style="align-items:flex-start;">
+        <div style="min-width:0;flex:1;">
+          <div class="fw-bold text-sm">${escapeHtml(d.userName)} • ${escapeHtml(formatKes(d.amountKes))}</div>
+          <div class="text-xs mono text-neon">M-Pesa Code: ${escapeHtml(d.mpesaReceiptNumber || d.checkoutRequestId || d.id)}</div>
+          <div class="text-xs text-sage">Member: ${escapeHtml(d.memberId || d.userId)} • ${escapeHtml(d.userEmail || "No email")}</div>
+          <div class="text-xs text-sage">Member Phone: ${escapeHtml(d.userPhone || "N/A")} • Sender Phone: ${escapeHtml(d.mpesaPhone)}</div>
+          <div class="text-xs text-sage">Submitted: ${escapeHtml(formatDateTime(d.createdAt))}</div>
+          ${d.verifiedAt ? `<div class="text-xs text-sage">Reviewed: ${escapeHtml(formatDateTime(d.verifiedAt))}${d.verifiedByName ? ` by ${escapeHtml(d.verifiedByName)}` : ""}</div>` : ""}
+          ${d.adminNote ? `<div class="text-xs text-emerald">Admin Note: ${escapeHtml(d.adminNote)}</div>` : ""}
+          ${d.failureReason ? `<div class="text-xs text-coral">Reason: ${escapeHtml(d.failureReason)}</div>` : ""}
+        </div>
+        ${pillHtml(label, tone)}
+      </div>
+      <div class="row" style="flex-wrap:wrap;">
+        <button class="btn btn-ghost btn-sm" data-action="admin-open-member" data-id="${escapeHtml(d.userId)}">Member Profile</button>
+        ${isPending ? `
+          <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-approve-dep" data-id="${escapeHtml(d.id)}">Verify &amp; Approve</button>
+          <button class="btn btn-danger btn-sm" data-action="admin-open-reject-dep" data-id="${escapeHtml(d.id)}">Reject</button>
+          <button class="btn btn-outline btn-sm" data-action="admin-open-fail-dep" data-id="${escapeHtml(d.id)}">Mark Failed</button>
+        ` : ""}
+      </div>
+    </div>`;
+}
+
+function renderMemberDetailView({ state, member }) {
+  const memberContracts = state.userMachines.filter((c) => c.userId === member.id);
+  const memberDeposits = state.deposits.filter((d) => d.userId === member.id);
+  const memberWithdrawals = state.withdrawals.filter((w) => w.userId === member.id);
+  const memberTxs = state.transactions.filter((t) => t.userId === member.id);
+
+  return `
+    <div class="row-between">
+      <button class="btn btn-outline btn-sm" data-action="admin-close-member">← Back to Members Directory</button>
+      ${pillHtml(member.isSuspended ? "SUSPENDED" : "ACTIVE", member.isSuspended ? "coral" : "emerald")}
+    </div>
+
+    <div class="card highlighted col">
+      <div class="row-between" style="align-items:flex-start;">
+        <div>
+          <div class="display-title">${escapeHtml(member.fullName)}</div>
+          <div class="text-xs mono text-neon">${escapeHtml(member.memberId)} • ${escapeHtml(member.role.toUpperCase())}</div>
+        </div>
+        ${pillHtml(member.verificationStatus, member.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
+      </div>
+      <div class="divider"></div>
+      ${kvRowHtml("Email Address", member.email)}
+      ${kvRowHtml("Phone Number", member.phoneNumber || "Not provided")}
+      ${kvRowHtml("Registered M-Pesa Number", member.mpesaNumber || "Not set")}
+      ${kvRowHtml("Registration Date", formatDateTime(member.createdAt))}
+      ${kvRowHtml("Account Status", member.isSuspended ? `Suspended (${member.suspensionReason || "Hold"})` : "Active", member.isSuspended ? "text-coral" : "text-emerald")}
+      ${kvRowHtml("KYC Verification", member.verificationStatus + (member.kycDocumentRef ? ` (${member.kycDocumentRef})` : ""))}
+      ${kvRowHtml("Referral Code", member.referralCode)}
+      ${member.referredByCode ? kvRowHtml("Referred By", member.referredByCode) : ""}
+      <div class="row" style="flex-wrap:wrap;margin-top:6px;">
+        <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-update-balance" data-id="${escapeHtml(member.id)}">Update Balance</button>
+        ${member.verificationStatus !== "VERIFIED" ? `
+          <button class="btn btn-outline btn-sm" style="flex:1;" data-action="admin-verify-user" data-id="${escapeHtml(member.id)}">Approve KYC</button>
+        ` : ""}
+        <button class="btn ${member.isSuspended ? "btn-primary" : "btn-danger"} btn-sm"
+          data-action="admin-toggle-suspend"
+          data-id="${escapeHtml(member.id)}"
+          data-suspend="${member.isSuspended ? "0" : "1"}">
+          ${member.isSuspended ? "Reactivate Account" : "Suspend Account"}
+        </button>
+      </div>
+    </div>
+
+    <div class="card col">
+      <div class="fw-bold">Wallet Balance &amp; Totals</div>
+      <div class="grid-2">
+        <div class="machine-amount-cell">
+          <div class="machine-amount-label">Available Wallet</div>
+          <div class="machine-amount-value text-neon">${escapeHtml(formatKes(member.availableBalanceKes))}</div>
+        </div>
+        <div class="machine-amount-cell">
+          <div class="machine-amount-label">Pending Hold</div>
+          <div class="machine-amount-value text-amber">${escapeHtml(formatKes(member.pendingBalanceKes))}</div>
+        </div>
+        <div class="machine-amount-cell">
+          <div class="machine-amount-label">Verified Deposits</div>
+          <div class="machine-amount-value text-emerald">${escapeHtml(formatKes(member.verifiedDepositsKes))}</div>
+        </div>
+        <div class="machine-amount-cell">
+          <div class="machine-amount-label">Total Invested</div>
+          <div class="machine-amount-value">${escapeHtml(formatKes(member.totalInvestedKes))}</div>
+        </div>
+      </div>
+      ${kvRowHtml("Total Distributions Received", formatKes(member.totalDistributionsKes), "text-neon")}
+      ${kvRowHtml("Total Withdrawals Paid", formatKes(member.totalWithdrawalsKes))}
+    </div>
+
+    <div class="fw-bold">Purchased Machine Packages (${memberContracts.length})</div>
+    <div class="col">
+      ${memberContracts.length === 0
+        ? `<div class="card text-xs text-sage">No machine packages purchased by this member yet.</div>`
+        : memberContracts.map((c) => `
+          <div class="card col">
+            <div class="row-between">
+              <div>
+                <div class="fw-bold text-sm">${escapeHtml(c.machineName)}</div>
+                <div class="text-xs mono text-neon">${escapeHtml(c.contractReference)} • ${escapeHtml(c.category)}</div>
+              </div>
+              ${pillHtml(c.isCompleted ? "COMPLETED" : "ACTIVE", c.isCompleted ? "neutral" : "emerald")}
+            </div>
+            ${kvRowHtml("Package Price", formatKes(c.purchasePriceKes))}
+            ${kvRowHtml("Purchase Date", formatDateTime(c.purchasedAt))}
+            ${kvRowHtml("Progress", `${c.daysPaid} / ${c.durationDays} days • Distributed ${formatKes(c.actualDistributedKes)}`, "text-neon")}
+          </div>
+        `).join("")}
+    </div>
+
+    <div class="fw-bold">Member Deposit History (${memberDeposits.length})</div>
+    <div class="col">
+      ${memberDeposits.length === 0
+        ? `<div class="card text-xs text-sage">No deposits submitted by this member yet.</div>`
+        : memberDeposits.map(depositCardHtml).join("")}
+    </div>
+
+    <div class="fw-bold">Member Withdrawal History (${memberWithdrawals.length})</div>
+    <div class="col">
+      ${memberWithdrawals.length === 0
+        ? `<div class="card text-xs text-sage">No withdrawals requested by this member yet.</div>`
+        : memberWithdrawals.map((w) => `
+          <div class="card col">
+            <div class="row-between">
+              <div>
+                <div class="fw-bold text-sm">${escapeHtml(formatKes(w.amountKes))} • ${escapeHtml(w.mpesaPhone)}</div>
+                <div class="text-xs text-sage">${escapeHtml(w.scheduledWindow)} • ${escapeHtml(formatDateTime(w.requestedAt))}</div>
+                ${w.mpesaB2cReceipt ? `<div class="text-xs mono text-neon">Receipt: ${escapeHtml(w.mpesaB2cReceipt)}</div>` : ""}
+                ${w.rejectionReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(w.rejectionReason)}</div>` : ""}
+              </div>
+              ${pillHtml(w.status, w.status === "PAID" ? "emerald" : w.status === "APPROVED" ? "neon" : w.status === "REJECTED" ? "coral" : "amber")}
+            </div>
+          </div>
+        `).join("")}
+    </div>
+
+    <div class="fw-bold">Complete Transaction History (${memberTxs.length})</div>
+    <div class="col">
+      ${memberTxs.length === 0
+        ? `<div class="card text-xs text-sage">No transactions recorded for this member yet.</div>`
+        : memberTxs.map(adminTxCardHtml).join("")}
+    </div>
+  `;
+}
 
 export function renderAdminLoginScreen({ user, supabaseConfigured, adminOtpEmail = "" }) {
   return `
@@ -95,30 +318,94 @@ export function renderAdminDashboardScreen({
   metrics,
   adminTab = "overview",
   userSearch = "",
-  txSearch = ""
+  userStatusFilter = "ALL",
+  selectedMemberId = "",
+  depositStatusFilter = "ALL",
+  depositSearch = "",
+  txSearch = "",
+  txMemberFilter = "ALL",
+  txStatusFilter = "ALL",
+  txDateFrom = "",
+  txDateTo = "",
+  txMinAmount = "",
+  txMaxAmount = ""
 }) {
+  const activeTab = adminTab === "users" ? "members" : adminTab === "deposits" ? "treasury" : adminTab;
   const cfg = state.platformConfig;
+
   const uq = userSearch.trim().toLowerCase();
-  const filteredUsers = state.users.filter((u) =>
-    !uq ||
-    u.fullName.toLowerCase().includes(uq) ||
-    u.memberId.toLowerCase().includes(uq) ||
-    u.email.toLowerCase().includes(uq)
-  );
+  const filteredUsers = state.users.filter((u) => {
+    if (userStatusFilter === "ACTIVE" && u.isSuspended) return false;
+    if (userStatusFilter === "SUSPENDED" && !u.isSuspended) return false;
+    if (userStatusFilter === "VERIFIED" && u.verificationStatus !== "VERIFIED") return false;
+    if (userStatusFilter === "UNVERIFIED" && u.verificationStatus === "VERIFIED") return false;
+    if (!uq) return true;
+    return (
+      u.fullName.toLowerCase().includes(uq) ||
+      u.memberId.toLowerCase().includes(uq) ||
+      u.email.toLowerCase().includes(uq) ||
+      String(u.phoneNumber || "").toLowerCase().includes(uq) ||
+      String(u.mpesaNumber || "").toLowerCase().includes(uq)
+    );
+  });
+
+  const selectedMember = selectedMemberId ? state.users.find((u) => u.id === selectedMemberId) : null;
+
+  const dq = depositSearch.trim().toLowerCase();
+  const sortedDeposits = [...state.deposits]
+    .filter((d) => {
+      const bucket = normalizeDepositBucket(d.status);
+      if (depositStatusFilter !== "ALL" && bucket !== depositStatusFilter) return false;
+      if (!dq) return true;
+      return (
+        d.userName.toLowerCase().includes(dq) ||
+        String(d.userPhone || "").toLowerCase().includes(dq) ||
+        String(d.mpesaPhone || "").toLowerCase().includes(dq) ||
+        String(d.userEmail || "").toLowerCase().includes(dq) ||
+        String(d.memberId || "").toLowerCase().includes(dq) ||
+        String(d.mpesaReceiptNumber || "").toLowerCase().includes(dq) ||
+        String(d.checkoutRequestId || "").toLowerCase().includes(dq)
+      );
+    })
+    .sort((a, b) => {
+      const aPend = normalizeDepositBucket(a.status) === "PENDING";
+      const bPend = normalizeDepositBucket(b.status) === "PENDING";
+      if (aPend !== bPend) return aPend ? -1 : 1;
+      return b.createdAt - a.createdAt;
+    });
+
   const tq = txSearch.trim().toLowerCase();
-  const filteredTxs = state.transactions.filter((t) =>
-    !tq ||
-    t.referenceCode.toLowerCase().includes(tq) ||
-    t.description.toLowerCase().includes(tq) ||
-    t.type.toLowerCase().includes(tq)
-  );
+  const fromTs = txDateFrom ? new Date(`${txDateFrom}T00:00:00`).getTime() : null;
+  const toTs = txDateTo ? new Date(`${txDateTo}T23:59:59.999`).getTime() : null;
+  const minAmt = txMinAmount !== "" && Number.isFinite(Number(txMinAmount)) ? Number(txMinAmount) : null;
+  const maxAmt = txMaxAmount !== "" && Number.isFinite(Number(txMaxAmount)) ? Number(txMaxAmount) : null;
+
+  const filteredTxs = state.transactions.filter((t) => {
+    if (txMemberFilter !== "ALL" && t.userId !== txMemberFilter) return false;
+    if (txStatusFilter !== "ALL" && String(t.status || "").toUpperCase() !== txStatusFilter) return false;
+    if (fromTs !== null && t.createdAt < fromTs) return false;
+    if (toTs !== null && t.createdAt > toTs) return false;
+    if (minAmt !== null && t.amountKes < minAmt) return false;
+    if (maxAmt !== null && t.amountKes > maxAmt) return false;
+    if (!tq) return true;
+    return (
+      String(t.id || "").toLowerCase().includes(tq) ||
+      String(t.referenceCode || "").toLowerCase().includes(tq) ||
+      String(t.description || "").toLowerCase().includes(tq) ||
+      String(t.type || "").toLowerCase().includes(tq) ||
+      String(t.userName || "").toLowerCase().includes(tq) ||
+      String(t.userPhone || "").toLowerCase().includes(tq) ||
+      String(t.userEmail || "").toLowerCase().includes(tq) ||
+      String(t.memberId || "").toLowerCase().includes(tq)
+    );
+  });
 
   return `
     <div class="topbar">
       <div class="topbar-left">
         <button class="icon-btn" data-action="back" aria-label="Back to Member App">←</button>
         <div>
-          <div class="topbar-title">MACHINAX Admin</div>
+          <div class="topbar-title">MACHINAX Admin Portal</div>
           <div class="topbar-sub">${escapeHtml(admin.fullName)} • ${escapeHtml(admin.role.toUpperCase())}</div>
         </div>
       </div>
@@ -127,37 +414,65 @@ export function renderAdminDashboardScreen({
 
     <div class="page-container">
       <div class="tabs">
-        <button class="tab-btn ${adminTab === "overview" ? "active" : ""}" data-action="admin-tab" data-tab="overview">Overview</button>
-        <button class="tab-btn ${adminTab === "treasury" ? "active" : ""}" data-action="admin-tab" data-tab="treasury">Treasury (${metrics.pendingWithdrawalsCount + metrics.pendingDepositsCount})</button>
-        <button class="tab-btn ${adminTab === "machines" ? "active" : ""}" data-action="admin-tab" data-tab="machines">Machines</button>
-        <button class="tab-btn ${adminTab === "users" ? "active" : ""}" data-action="admin-tab" data-tab="users">Users &amp; Audits</button>
+        <button class="tab-btn ${activeTab === "overview" ? "active" : ""}" data-action="admin-tab" data-tab="overview">Summary</button>
+        <button class="tab-btn ${activeTab === "members" ? "active" : ""}" data-action="admin-tab" data-tab="members">Members (${metrics.totalRegisteredUsers})</button>
+        <button class="tab-btn ${activeTab === "treasury" ? "active" : ""}" data-action="admin-tab" data-tab="treasury">Deposits (${metrics.pendingDepositsCount})</button>
+        <button class="tab-btn ${activeTab === "transactions" ? "active" : ""}" data-action="admin-tab" data-tab="transactions">Transactions (${state.transactions.length})</button>
+        <button class="tab-btn ${activeTab === "machines" ? "active" : ""}" data-action="admin-tab" data-tab="machines">Machines</button>
+        <button class="tab-btn ${activeTab === "audits" ? "active" : ""}" data-action="admin-tab" data-tab="audits">Audits (${state.auditLogs.length})</button>
       </div>
 
-      ${adminTab === "overview" ? `
-        <div class="grid-2">
+      ${activeTab === "overview" ? `
+        <div class="grid-2 admin-kpi-grid">
           <div class="card">
-            <div class="text-xs text-sage">Registered / Verified Users</div>
-            <div class="display-title">${metrics.totalRegisteredUsers} / <span class="text-neon">${metrics.verifiedUsers}</span></div>
+            <div class="text-xs text-sage">Total Registered Members</div>
+            <div class="display-title">${metrics.totalRegisteredUsers}</div>
+            <div class="text-xs text-sage">KYC Verified: <span class="text-neon">${metrics.verifiedUsers}</span></div>
           </div>
           <div class="card">
-            <div class="text-xs text-sage">Buyers / Active Contracts</div>
-            <div class="display-title">${metrics.machineBuyers} / <span class="text-neon">${metrics.activeInvestmentsCount}</span></div>
+            <div class="text-xs text-sage">Active Members</div>
+            <div class="display-title text-neon">${metrics.activeMembersCount}</div>
+            <div class="text-xs text-sage">Suspended: ${metrics.suspendedMembersCount}</div>
           </div>
           <div class="card">
-            <div class="text-xs text-sage">Verified Deposits</div>
-            <div class="display-title text-emerald">${escapeHtml(formatKesCompact(metrics.totalVerifiedInvestmentPaymentsKes))}</div>
-          </div>
-          <div class="card">
-            <div class="text-xs text-sage">Machine Sales (${metrics.totalMachineSalesCount})</div>
-            <div class="display-title">${escapeHtml(formatKesCompact(metrics.totalMachineSalesVolumeKes))}</div>
+            <div class="text-xs text-sage">Total Deposits (${metrics.totalDepositsCount})</div>
+            <div class="display-title">${escapeHtml(formatKesCompact(metrics.totalDepositsAmountKes))}</div>
+            <div class="text-xs text-sage">All submitted requests</div>
           </div>
           <div class="card">
             <div class="text-xs text-sage">Pending Deposits (${metrics.pendingDepositsCount})</div>
             <div class="display-title text-amber">${escapeHtml(formatKesCompact(metrics.pendingDepositsAmountKes))}</div>
+            <div class="text-xs text-sage">Awaiting admin confirmation</div>
           </div>
           <div class="card">
-            <div class="text-xs text-sage">Completed Payouts</div>
-            <div class="display-title text-emerald">${escapeHtml(formatKesCompact(metrics.completedPayoutsKes))}</div>
+            <div class="text-xs text-sage">Approved Deposits (${metrics.approvedDepositsCount})</div>
+            <div class="display-title text-emerald">${escapeHtml(formatKesCompact(metrics.approvedDepositsAmountKes))}</div>
+            <div class="text-xs text-sage">Credited once to wallets</div>
+          </div>
+          <div class="card">
+            <div class="text-xs text-sage">Rejected / Failed Deposits</div>
+            <div class="display-title text-coral">${metrics.rejectedDepositsCount} <span class="text-xs text-sage">/ ${metrics.failedDepositsCount} failed</span></div>
+            <div class="text-xs text-sage">${escapeHtml(formatKesCompact(metrics.rejectedDepositsAmountKes + metrics.failedDepositsAmountKes))} uncredited</div>
+          </div>
+          <div class="card">
+            <div class="text-xs text-sage">Total Withdrawals (${metrics.totalWithdrawalsCount})</div>
+            <div class="display-title">${escapeHtml(formatKesCompact(metrics.totalWithdrawalsAmountKes))}</div>
+            <div class="text-xs text-emerald">Paid: ${escapeHtml(formatKesCompact(metrics.completedPayoutsKes))}</div>
+          </div>
+          <div class="card">
+            <div class="text-xs text-sage">Pending Withdrawals (${metrics.pendingWithdrawalsCount})</div>
+            <div class="display-title text-amber">${escapeHtml(formatKesCompact(metrics.pendingWithdrawalsAmountKes))}</div>
+            <div class="text-xs text-sage">Approved queue: ${metrics.approvedWithdrawalsCount}</div>
+          </div>
+          <div class="card">
+            <div class="text-xs text-sage">Active Machine Packages</div>
+            <div class="display-title text-neon">${metrics.activeInvestmentsCount}</div>
+            <div class="text-xs text-sage">${metrics.activeCatalogPackagesCount} catalog tiers active</div>
+          </div>
+          <div class="card">
+            <div class="text-xs text-sage">Machine Sales (${metrics.totalMachineSalesCount})</div>
+            <div class="display-title">${escapeHtml(formatKesCompact(metrics.totalMachineSalesVolumeKes))}</div>
+            <div class="text-xs text-sage">${metrics.machineBuyers} unique buyers</div>
           </div>
         </div>
 
@@ -240,42 +555,83 @@ export function renderAdminDashboardScreen({
         ` : ""}
       ` : ""}
 
-      ${adminTab === "treasury" ? `
-        <div class="fw-bold">M-Pesa Send Money Deposits (${MPESA_DEPOSIT_PHONE})</div>
-        <div class="col">
-          ${state.deposits.length === 0
-            ? `<div class="card text-xs text-sage">No M-Pesa deposit submissions recorded yet.</div>`
-            : [...state.deposits]
-                .sort((a, b) => {
-                  const aPend = a.status === "PENDING_CONFIRMATION" || a.status === "STK_PUSH_SENT" || a.status === "CALLBACK_RECEIVED";
-                  const bPend = b.status === "PENDING_CONFIRMATION" || b.status === "STK_PUSH_SENT" || b.status === "CALLBACK_RECEIVED";
-                  if (aPend !== bPend) return aPend ? -1 : 1;
-                  return b.createdAt - a.createdAt;
-                })
-                .map((d) => {
-                  const isPending = d.status === "PENDING_CONFIRMATION" || d.status === "STK_PUSH_SENT" || d.status === "CALLBACK_RECEIVED";
-                  const depLabel = isPending ? "WAITING CONFIRMATION" : d.status === "VERIFIED_CREDITED" ? "APPROVED & CREDITED" : d.status;
-                  const depTone = d.status === "VERIFIED_CREDITED" ? "emerald" : isPending ? "amber" : "coral";
-                  return `
-                    <div class="card col">
-                      <div class="row-between">
-                        <div>
-                          <div class="fw-bold text-sm">${escapeHtml(d.userName)} • ${escapeHtml(formatKes(d.amountKes))}</div>
-                          <div class="text-xs mono text-neon">${escapeHtml(d.mpesaReceiptNumber || d.checkoutRequestId || d.id)}</div>
-                          <div class="text-xs text-sage">Sender: ${escapeHtml(maskPhone(d.mpesaPhone))} • ${escapeHtml(formatDateTime(d.createdAt))}</div>
-                          ${d.adminNote ? `<div class="text-xs text-emerald">Admin Note: ${escapeHtml(d.adminNote)}</div>` : ""}
-                          ${d.failureReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(d.failureReason)}</div>` : ""}
-                        </div>
-                        ${pillHtml(depLabel, depTone)}
+      ${activeTab === "members" ? (
+        selectedMember
+          ? renderMemberDetailView({ state, member: selectedMember })
+          : `
+            <div class="row-between">
+              <div class="fw-bold">Members Directory (${state.users.length})</div>
+              <div class="text-xs text-sage">Showing ${filteredUsers.length} of ${state.users.length}</div>
+            </div>
+            <input id="admin-user-search" class="input" value="${escapeHtml(userSearch)}" placeholder="Search by name, phone number, email, or member ID..." />
+            <div class="chips-scroll">
+              ${["ALL", "ACTIVE", "VERIFIED", "UNVERIFIED", "SUSPENDED"].map((st) => `
+                <button class="chip ${userStatusFilter === st ? "active" : ""}" data-action="admin-user-status" data-status="${st}">${st}</button>
+              `).join("")}
+            </div>
+            <div class="col">
+              ${filteredUsers.length === 0
+                ? `<div class="card text-xs text-sage">No members match your search criteria.</div>`
+                : filteredUsers.map((u) => `
+                  <div class="card col">
+                    <div class="row-between" style="align-items:flex-start;">
+                      <div style="min-width:0;flex:1;">
+                        <div class="fw-bold">${escapeHtml(u.fullName)}</div>
+                        <div class="text-xs mono text-neon">${escapeHtml(u.memberId)} • ${escapeHtml(u.phoneNumber || u.mpesaNumber || "No phone")}</div>
+                        <div class="text-xs text-sage">${escapeHtml(u.email)}</div>
+                        <div class="text-xs text-sage">Registered: ${escapeHtml(formatDateOnly(u.createdAt))} • Role: ${escapeHtml(u.role)}</div>
                       </div>
-                      ${isPending ? `
-                        <div class="row">
-                          <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-approve-dep" data-id="${escapeHtml(d.id)}">Approve &amp; Update Balance</button>
-                          <button class="btn btn-danger btn-sm" style="flex:1;" data-action="admin-open-reject-dep" data-id="${escapeHtml(d.id)}">Reject</button>
-                        </div>
+                      <div class="col" style="align-items:flex-end;gap:4px;">
+                        ${pillHtml(u.isSuspended ? "SUSPENDED" : "ACTIVE", u.isSuspended ? "coral" : "emerald")}
+                        ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
+                      </div>
+                    </div>
+                    ${kvRowHtml("Available Wallet", formatKes(u.availableBalanceKes), "text-neon")}
+                    ${kvRowHtml("Total Invested", formatKes(u.totalInvestedKes))}
+                    <div class="row" style="flex-wrap:wrap;">
+                      <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-member" data-id="${escapeHtml(u.id)}">Open Profile</button>
+                      <button class="btn btn-outline btn-sm" data-action="admin-open-update-balance" data-id="${escapeHtml(u.id)}">Update Balance</button>
+                      ${u.verificationStatus !== "VERIFIED" ? `
+                        <button class="btn btn-ghost btn-sm" data-action="admin-verify-user" data-id="${escapeHtml(u.id)}">Approve KYC</button>
                       ` : ""}
-                    </div>`;
-                }).join("")}
+                      <button class="btn ${u.isSuspended ? "btn-primary" : "btn-danger"} btn-sm"
+                        data-action="admin-toggle-suspend"
+                        data-id="${escapeHtml(u.id)}"
+                        data-suspend="${u.isSuspended ? "0" : "1"}">
+                        ${u.isSuspended ? "Reactivate" : "Suspend"}
+                      </button>
+                    </div>
+                  </div>
+                `).join("")}
+            </div>
+          `
+      ) : ""}
+
+      ${activeTab === "treasury" ? `
+        <div class="row-between">
+          <div class="fw-bold">Deposit Monitoring (M-Pesa ${MPESA_DEPOSIT_PHONE})</div>
+          <div class="text-xs text-sage">${sortedDeposits.length} shown</div>
+        </div>
+        <div class="grid-2">
+          <div class="card" style="padding:10px 12px;">
+            <div class="text-xs text-sage">Pending / Approved</div>
+            <div class="fw-bold"><span class="text-amber">${metrics.pendingDepositsCount}</span> / <span class="text-emerald">${metrics.approvedDepositsCount}</span></div>
+          </div>
+          <div class="card" style="padding:10px 12px;">
+            <div class="text-xs text-sage">Rejected / Failed</div>
+            <div class="fw-bold text-coral">${metrics.rejectedDepositsCount} / ${metrics.failedDepositsCount}</div>
+          </div>
+        </div>
+        <input id="admin-deposit-search" class="input" value="${escapeHtml(depositSearch)}" placeholder="Search M-Pesa code, member name, phone, or email..." />
+        <div class="chips-scroll">
+          ${["ALL", "PENDING", "APPROVED", "REJECTED", "FAILED"].map((st) => `
+            <button class="chip ${depositStatusFilter === st ? "active" : ""}" data-action="admin-dep-status" data-status="${st}">${st}</button>
+          `).join("")}
+        </div>
+        <div class="col">
+          ${sortedDeposits.length === 0
+            ? `<div class="card text-xs text-sage">No deposit requests match the selected filter.</div>`
+            : sortedDeposits.map(depositCardHtml).join("")}
         </div>
 
         <div class="card highlighted col" style="margin-top:8px;">
@@ -335,7 +691,62 @@ export function renderAdminDashboardScreen({
         </div>
       ` : ""}
 
-      ${adminTab === "machines" ? `
+      ${activeTab === "transactions" ? `
+        <div class="row-between">
+          <div class="fw-bold">Transaction Search &amp; Ledger</div>
+          <div class="text-xs text-sage">${filteredTxs.length} matching</div>
+        </div>
+        <div class="card col">
+          <div class="field">
+            <label for="admin-tx-search">Search Member Name, Phone, Email, M-Pesa Code, or Transaction ID</label>
+            <input id="admin-tx-search" class="input" value="${escapeHtml(txSearch)}" placeholder="e.g. UCK8912XYZ, Amina, 0711..., TX ID..." />
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="admin-tx-member">Member Filter</label>
+              <select id="admin-tx-member" class="select">
+                <option value="ALL" ${txMemberFilter === "ALL" ? "selected" : ""}>All Registered Members</option>
+                ${state.users.map((u) => `
+                  <option value="${escapeHtml(u.id)}" ${txMemberFilter === u.id ? "selected" : ""}>${escapeHtml(u.fullName)} (${escapeHtml(u.memberId)})</option>
+                `).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label for="admin-tx-status">Transaction Status</label>
+              <select id="admin-tx-status" class="select">
+                ${["ALL", "COMPLETED", "VERIFIED", "PENDING", "REJECTED", "FAILED"].map((st) => `
+                  <option value="${st}" ${txStatusFilter === st ? "selected" : ""}>${st === "ALL" ? "All Statuses" : st}</option>
+                `).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label for="admin-tx-date-from">From Date</label>
+              <input id="admin-tx-date-from" type="date" class="input" value="${escapeHtml(txDateFrom)}" />
+            </div>
+            <div class="field">
+              <label for="admin-tx-date-to">To Date</label>
+              <input id="admin-tx-date-to" type="date" class="input" value="${escapeHtml(txDateTo)}" />
+            </div>
+            <div class="field">
+              <label for="admin-tx-min-amount">Min Amount (KSh)</label>
+              <input id="admin-tx-min-amount" type="number" min="0" step="1" class="input" value="${escapeHtml(txMinAmount)}" placeholder="0" />
+            </div>
+            <div class="field">
+              <label for="admin-tx-max-amount">Max Amount (KSh)</label>
+              <input id="admin-tx-max-amount" type="number" min="0" step="1" class="input" value="${escapeHtml(txMaxAmount)}" placeholder="Any" />
+            </div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="admin-clear-tx-filters">Reset Search &amp; Filters</button>
+        </div>
+
+        <div class="col">
+          ${filteredTxs.length === 0
+            ? `<div class="card text-xs text-sage">No transactions match your search and filter criteria.</div>`
+            : filteredTxs.slice(0, 60).map(adminTxCardHtml).join("")}
+        </div>
+      ` : ""}
+
+      ${activeTab === "machines" ? `
         <div class="card highlighted col">
           <div class="fw-bold">Publish Platform Announcement</div>
           <form id="form-admin-announcement" class="col">
@@ -383,42 +794,8 @@ export function renderAdminDashboardScreen({
         </div>
       ` : ""}
 
-      ${adminTab === "users" ? `
-        <div class="fw-bold">Member Directory &amp; Invested Amounts</div>
-        <input id="admin-user-search" class="input" value="${escapeHtml(userSearch)}" placeholder="Search member name, ID, or email..." />
-        <div class="col">
-          ${filteredUsers.map((u) => `
-            <div class="card col">
-              <div class="row-between">
-                <div>
-                  <div class="fw-bold">${escapeHtml(u.fullName)}</div>
-                  <div class="text-xs mono text-neon">${escapeHtml(u.memberId)} • ${escapeHtml(u.phoneNumber ? maskPhone(u.phoneNumber) : "No phone")}</div>
-                  <div class="text-xs text-sage">${escapeHtml(u.email)} • Role: ${escapeHtml(u.role)}</div>
-                </div>
-                <div class="col" style="align-items:flex-end;gap:4px;">
-                  ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
-                  ${u.isSuspended ? pillHtml("SUSPENDED", "coral") : ""}
-                </div>
-              </div>
-              ${kvRowHtml("Total Invested", formatKes(u.totalInvestedKes))}
-              ${kvRowHtml("Available Wallet", formatKes(u.availableBalanceKes), "text-neon")}
-              <div class="row">
-                <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-update-balance" data-id="${escapeHtml(u.id)}">Update Balance</button>
-                ${u.verificationStatus !== "VERIFIED" ? `
-                  <button class="btn btn-outline btn-sm" style="flex:1;" data-action="admin-verify-user" data-id="${escapeHtml(u.id)}">Approve KYC</button>
-                ` : ""}
-                <button class="btn ${u.isSuspended ? "btn-primary" : "btn-danger"} btn-sm" style="flex:1;"
-                  data-action="admin-toggle-suspend"
-                  data-id="${escapeHtml(u.id)}"
-                  data-suspend="${u.isSuspended ? "0" : "1"}">
-                  ${u.isSuspended ? "Reactivate" : "Suspend"}
-                </button>
-              </div>
-            </div>
-          `).join("")}
-        </div>
-
-        <div class="fw-bold" style="margin-top:8px;">Support Tickets Queue</div>
+      ${activeTab === "audits" ? `
+        <div class="fw-bold">Support Tickets Queue (${state.supportTickets.length})</div>
         <div class="col">
           ${state.supportTickets.length === 0
             ? `<div class="card text-xs text-sage">No support tickets submitted yet.</div>`
@@ -436,26 +813,21 @@ export function renderAdminDashboardScreen({
             `).join("")}
         </div>
 
-        <div class="fw-bold" style="margin-top:8px;">Searchable Transaction Report</div>
-        <input id="admin-tx-search" class="input" value="${escapeHtml(txSearch)}" placeholder="Filter by reference code, type, or description..." />
-        <div class="col">
-          ${filteredTxs.length === 0
-            ? `<div class="card text-xs text-sage">No matching transactions.</div>`
-            : filteredTxs.slice(0, 15).map(transactionCardHtml).join("")}
-        </div>
-
         <div class="fw-bold" style="margin-top:8px;">Immutable Audit Logs (${state.auditLogs.length})</div>
         <div class="col">
-          ${state.auditLogs.slice(0, 20).map((log) => `
-            <div class="card col" style="padding:12px;">
-              <div class="row-between">
-                <span class="mono text-xs text-neon fw-bold">${escapeHtml(log.action)}</span>
-                ${pillHtml(log.actorRole, "neutral")}
+          ${state.auditLogs.length === 0
+            ? `<div class="card text-xs text-sage">No audit log entries recorded yet.</div>`
+            : state.auditLogs.slice(0, 60).map((log) => `
+              <div class="card col" style="padding:12px;">
+                <div class="row-between">
+                  <span class="mono text-xs text-neon fw-bold">${escapeHtml(log.action)}</span>
+                  ${pillHtml(log.actorRole, "neutral")}
+                </div>
+                ${log.actorName || log.actorEmail ? `<div class="text-xs text-sage">Actor: ${escapeHtml(log.actorName || "")} ${log.actorEmail ? `(${escapeHtml(log.actorEmail)})` : ""}</div>` : ""}
+                <div class="text-xs">${escapeHtml(log.details)}</div>
+                <div class="text-xs mono text-sage">${escapeHtml(formatDateTime(log.createdAt))} • SHA256:${escapeHtml(log.checksum.slice(0, 14))}…</div>
               </div>
-              <div class="text-xs">${escapeHtml(log.details)}</div>
-              <div class="text-xs mono text-sage">${escapeHtml(formatDateTime(log.createdAt))} • SHA256:${escapeHtml(log.checksum.slice(0, 14))}…</div>
-            </div>
-          `).join("")}
+            `).join("")}
         </div>
       ` : ""}
     </div>

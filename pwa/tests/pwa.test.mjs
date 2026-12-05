@@ -54,9 +54,9 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk, uses v8 network-first JS/config, and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v9 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
-  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v8"'));
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v9"'));
   assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
@@ -163,16 +163,22 @@ test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL block
 
   const fnRegex = /create\s+or\s+replace\s+function\s+(public\.\w+)\s*\([\s\S]*?\)\s*returns[\s\S]*?language\s+(sql|plpgsql)[\s\S]*?as\s+(\$(?:sql|fn)\$)([\s\S]*?)\3\s*;/gi;
   const fns = [...sql.matchAll(fnRegex)];
-  assert.equal(fns.length, 17, "Expected all 17 database functions to match balanced $sql$/$fn$ delimiters");
+  assert.equal(fns.length, 19, "Expected all 19 database functions to match balanced $sql$/$fn$ delimiters");
   const fnNames = new Set(fns.map((f) => f[1]));
   for (const requiredFn of [
+    "public.prevent_immutable_record_mutation",
     "public.submit_manual_deposit",
     "public.admin_approve_deposit",
     "public.admin_reject_deposit",
+    "public.admin_mark_deposit_failed",
     "public.admin_update_user_balance"
   ]) {
     assert.ok(fnNames.has(requiredFn), `Missing RPC ${requiredFn}`);
   }
+  assert.ok(sql.includes("idx_deposits_verified_code_unique"));
+  assert.ok(sql.includes("idx_transactions_deposit_id_unique"));
+  assert.ok(sql.includes("trg_immutable_transactions"));
+  assert.ok(sql.includes("trg_immutable_audit_logs"));
 
   let totalRaiseCount = 0;
   for (const [, fnName, lang, delim, body] of fns) {
@@ -197,6 +203,45 @@ test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL block
   }
   const allRaisesInFile = (sql.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''").match(/\braise\b/gi) || []).length;
   assert.equal(totalRaiseCount, allRaisesInFile, "Every RAISE statement must live inside a valid PL/pgSQL function block");
+
+  const sqlNoComments = sql.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''");
+  assert.ok(!/\b(drop\s+table|drop\s+column|truncate|delete\s+from)\b/i.test(sqlNoComments), "schema.sql must never contain destructive DROP TABLE, DROP COLUMN, TRUNCATE, or DELETE statements");
+});
+
+test("incremental migration 20261205_admin_portal_upgrade.sql is transactional, non-destructive, and syntactically valid", () => {
+  const migPath = path.join(repoRoot, "supabase", "migrations", "20261205_admin_portal_upgrade.sql");
+  assert.ok(fs.existsSync(migPath), "Missing incremental migration script");
+  const mig = fs.readFileSync(migPath, "utf8");
+  assert.ok(/^\s*begin;/m.test(mig), "Migration must wrap changes in BEGIN;");
+  assert.ok(/\bcommit;\s*$/m.test(mig), "Migration must end with COMMIT;");
+  assert.ok(!mig.includes("$$"), "Use $fn$ delimiters instead of $$");
+
+  const migNoComments = mig.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''");
+  assert.ok(!/\b(drop\s+table|drop\s+column|truncate|delete\s+from)\b/i.test(migNoComments), "Migration must contain zero destructive statements");
+
+  const fnRegex = /create\s+or\s+replace\s+function\s+(public\.\w+)\s*\([\s\S]*?\)\s*returns[\s\S]*?language\s+(sql|plpgsql)[\s\S]*?as\s+(\$(?:sql|fn)\$)([\s\S]*?)\3\s*;/gi;
+  const fns = [...mig.matchAll(fnRegex)];
+  assert.equal(fns.length, 6, "Expected all 6 updated/new PL/pgSQL functions in incremental migration");
+
+  let totalRaiseCount = 0;
+  for (const [, fnName, lang, delim, body] of fns) {
+    assert.equal(lang, "plpgsql");
+    assert.equal(delim, "$fn$", `${fnName} delimiter mismatch`);
+    const cleaned = body.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''");
+    totalRaiseCount += (cleaned.match(/\braise\s+exception\b/gi) || []).length;
+    const begins = (cleaned.match(/\bbegin\b/gi) || []).length;
+    const cases = (cleaned.match(/\bcase\b/gi) || []).length;
+    const endIfs = (cleaned.match(/\bend\s+if\b/gi) || []).length;
+    const endLoops = (cleaned.match(/\bend\s+loop\b/gi) || []).length;
+    const endsPlain = (cleaned.match(/\bend\b/gi) || []).length - endIfs - endLoops;
+    const ifsOnly = (cleaned.match(/\bif\b/gi) || []).length - endIfs;
+    const loopsOnly = (cleaned.match(/\bloop\b/gi) || []).length - endLoops;
+    assert.equal(begins + cases, endsPlain, `${fnName} BEGIN/CASE/END mismatch`);
+    assert.equal(ifsOnly, endIfs, `${fnName} IF/END IF mismatch`);
+    assert.equal(loopsOnly, endLoops, `${fnName} LOOP/END LOOP mismatch`);
+  }
+  const allRaisesInMig = (migNoComments.match(/\braise\b/gi) || []).length;
+  assert.equal(totalRaiseCount, allRaisesInMig, "Every RAISE in migration must be inside a valid PL/pgSQL function");
 });
 
 test("zero demo sign-in, fake balances, or visitor admin claim remain in UI and auth buttons stay responsive", () => {
@@ -331,6 +376,10 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
     from: (tbl) => makeQuery(tbl),
     rpc: async (name, args) => {
       if (name === "submit_manual_deposit") {
+        const dup = tables.deposits.find((d) => d.mpesa_receipt_number === args.p_mpesa_code);
+        if (dup) {
+          return { data: null, error: { message: `Duplicate M-Pesa transaction code ${args.p_mpesa_code} has already been submitted.` } };
+        }
         const depId = `dep_${tables.deposits.length + 1}`;
         tables.deposits.push({
           id: depId,
@@ -347,19 +396,89 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
         return { data: depId, error: null };
       }
       if (name === "admin_approve_deposit") {
+        if (!args.p_verified) {
+          return { data: null, error: { message: "Transaction verification confirmation is required before approving a deposit." } };
+        }
         const dep = tables.deposits.find((d) => d.id === args.p_deposit_id);
+        if (dep.status !== "PENDING_CONFIRMATION") {
+          return { data: null, error: { message: "Deposit already finalized." } };
+        }
         const w = tables.wallets.find((row) => row.user_id === dep.user_id);
         const credit = args.p_credit_amount ?? dep.amount_kes;
         w.available_balance_kes += credit;
         w.verified_deposits_kes += credit;
         dep.status = "VERIFIED_CREDITED";
         dep.admin_note = args.p_note || "";
+        dep.verified_at = new Date().toISOString();
+        dep.verified_by = activeSessionUser.id;
+        dep.verified_by_name = "Amina Hassan";
+        tables.transactions.push({
+          id: `tx_${tables.transactions.length + 1}`,
+          user_id: dep.user_id,
+          deposit_id: dep.id,
+          type: "DEPOSIT",
+          amount_kes: credit,
+          balance_after_kes: w.available_balance_kes,
+          status: "VERIFIED",
+          reference_code: dep.mpesa_receipt_number,
+          description: `Admin verified M-Pesa deposit (${dep.mpesa_receipt_number})`,
+          immutable_hash: "abc123def4567890",
+          created_at: new Date().toISOString()
+        });
+        tables.audit_logs.push({
+          id: `aud_${tables.audit_logs.length + 1}`,
+          actor_id: activeSessionUser.id,
+          actor_role: "super_admin",
+          actor_name: "Amina Hassan",
+          actor_email: "amina@example.co.ke",
+          action: "DEPOSIT_APPROVED",
+          target_entity: dep.id,
+          details: `Approved deposit ${dep.mpesa_receipt_number} for KSh ${credit}`,
+          checksum: "sha256_dep_approved",
+          created_at: new Date().toISOString()
+        });
         return { data: w.available_balance_kes, error: null };
       }
       if (name === "admin_reject_deposit") {
         const dep = tables.deposits.find((d) => d.id === args.p_deposit_id);
         dep.status = "REJECTED";
         dep.failure_reason = args.p_reason;
+        dep.verified_at = new Date().toISOString();
+        dep.verified_by = activeSessionUser.id;
+        dep.verified_by_name = "Amina Hassan";
+        tables.audit_logs.push({
+          id: `aud_${tables.audit_logs.length + 1}`,
+          actor_id: activeSessionUser.id,
+          actor_role: "super_admin",
+          actor_name: "Amina Hassan",
+          actor_email: "amina@example.co.ke",
+          action: "DEPOSIT_REJECTED",
+          target_entity: dep.id,
+          details: `Rejected deposit: ${args.p_reason}`,
+          checksum: "sha256_dep_rejected",
+          created_at: new Date().toISOString()
+        });
+        return { data: null, error: null };
+      }
+      if (name === "admin_mark_deposit_failed") {
+        const dep = tables.deposits.find((d) => d.id === args.p_deposit_id);
+        dep.status = "FAILED";
+        dep.failure_reason = args.p_reason;
+        dep.verified_at = new Date().toISOString();
+        dep.verified_by = activeSessionUser.id;
+        dep.verified_by_name = "Amina Hassan";
+        tables.audit_logs.push({
+          id: `aud_${tables.audit_logs.length + 1}`,
+          actor_id: activeSessionUser.id,
+          actor_role: "super_admin",
+          actor_name: "Amina Hassan",
+          actor_email: "amina@example.co.ke",
+          action: "DEPOSIT_FAILED",
+          target_entity: dep.id,
+          details: `Marked failed: ${args.p_reason}`,
+          checksum: "sha256_dep_failed",
+          created_at: new Date().toISOString()
+        });
         return { data: null, error: null };
       }
       if (name === "admin_update_user_balance") {
@@ -408,6 +527,13 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   });
   assert.equal(code, "UCK8912XYZ");
   assert.equal(repository.state.deposits[0].status, "PENDING_CONFIRMATION");
+  // Duplicate M-Pesa code submission must be blocked
+  await assert.rejects(
+    () => repository.submitManualDeposit({ amountKes: 500, phone: "0711223344", mpesaCode: "UCK8912XYZ" }),
+    /Duplicate M-Pesa/
+  );
+  // Second deposit to test Failed status lifecycle
+  await repository.submitManualDeposit({ amountKes: 300, phone: "0711223344", mpesaCode: "FAIL9988AA" });
   // Wallet remains KSh 0 until Admin approves
   assert.equal(repository.getCurrentUser().availableBalanceKes, 0);
 
@@ -449,13 +575,31 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   const admin = await repository.verifyAdminOtp("amina@example.co.ke", "123456");
   assert.equal(admin.role, "super_admin");
 
-  // Admin approves manual M-Pesa deposit & updates balance manually
-  const approvedBal = await repository.approveDeposit(repository.state.deposits[0].id, {
+  // Approval requires explicit transaction verification confirmation
+  const pendingDep = repository.state.deposits.find((d) => d.mpesaReceiptNumber === "UCK8912XYZ");
+  await assert.rejects(
+    () => repository.approveDeposit(pendingDep.id, { creditAmountKes: 500, note: "No check", verified: false }),
+    /verification confirmation is required/i
+  );
+
+  // Admin approves manual M-Pesa deposit & credits wallet exactly once
+  const approvedBal = await repository.approveDeposit(pendingDep.id, {
     creditAmountKes: 500,
-    note: "Verified M-Pesa SMS"
+    note: "Verified M-Pesa SMS",
+    verified: true
   });
   assert.equal(approvedBal, 500);
   assert.equal(repository.getCurrentUser().availableBalanceKes, 500);
+  // Attempting second approval on already-credited deposit must fail
+  await assert.rejects(
+    () => repository.approveDeposit(pendingDep.id, { creditAmountKes: 500, verified: true }),
+    /already been approved/i
+  );
+
+  // Admin marks second deposit as Failed with audit log
+  const failedDep = repository.state.deposits.find((d) => d.mpesaReceiptNumber === "FAIL9988AA");
+  await repository.markDepositFailed(failedDep.id, "Unmatched M-Pesa transaction code");
+  assert.equal(repository.state.deposits.find((d) => d.id === failedDep.id).status, "FAILED");
 
   const manualBal = await repository.adminUpdateUserBalance({
     targetUserId: admin.id,
@@ -466,15 +610,52 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   assert.equal(repository.getCurrentUser().availableBalanceKes, 1250);
 
   const metrics = repository.getAdminMetrics();
+  assert.equal(metrics.totalRegisteredUsers, 1);
+  assert.equal(metrics.activeMembersCount, 1);
+  assert.equal(metrics.totalDepositsCount, 2);
+  assert.equal(metrics.approvedDepositsCount, 1);
+  assert.equal(metrics.failedDepositsCount, 1);
+  assert.equal(metrics.pendingDepositsCount, 0);
+  assert.equal(metrics.totalWithdrawalsCount, 1);
+  assert.equal(metrics.pendingWithdrawalsCount, 1);
+  assert.equal(metrics.activeCatalogPackagesCount, 12);
+
   const depositHtml = renderDepositScreen({ state: repository.state, user: admin });
   assert.ok(depositHtml.includes("0748185616"));
   assert.ok(depositHtml.includes("form-manual-deposit"));
   assert.ok(!/daraja/i.test(depositHtml));
 
+  const overviewHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "overview" });
+  assert.ok(overviewHtml.includes("Total Registered Members"));
+  assert.ok(overviewHtml.includes("Active Members"));
+  assert.ok(overviewHtml.includes("Active Machine Packages"));
+
+  const membersHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "members", userSearch: "+254711" });
+  assert.ok(membersHtml.includes("Amina Hassan"));
+  assert.ok(membersHtml.includes("MX-KE-26-0001"));
+  assert.ok(membersHtml.includes("Open Profile"));
+
+  const memberDetailHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "members", selectedMemberId: admin.id });
+  assert.ok(memberDetailHtml.includes("Back to Members Directory"));
+  assert.ok(memberDetailHtml.includes("Purchased Machine Packages"));
+  assert.ok(memberDetailHtml.includes("Member Deposit History"));
+  assert.ok(memberDetailHtml.includes("Member Withdrawal History"));
+  assert.ok(memberDetailHtml.includes("Complete Transaction History"));
+
   const treasuryHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "treasury" });
   assert.ok(treasuryHtml.includes("0748185616"));
   assert.ok(treasuryHtml.includes("form-admin-update-balance"));
+  assert.ok(treasuryHtml.includes("UCK8912XYZ"));
+  assert.ok(treasuryHtml.includes("FAIL9988AA"));
   assert.ok(!/daraja/i.test(treasuryHtml));
+
+  const txSearchHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "transactions", txSearch: "UCK8912XYZ" });
+  assert.ok(txSearchHtml.includes("UCK8912XYZ"));
+  assert.ok(txSearchHtml.includes("amina@example.co.ke"));
+
+  const auditsHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "audits" });
+  assert.ok(auditsHtml.includes("DEPOSIT_APPROVED"));
+  assert.ok(auditsHtml.includes("DEPOSIT_FAILED"));
 
   const marketHtml = renderMarketplaceScreen({ state: repository.state });
   for (let i = 1; i <= 12; i++) {
@@ -502,8 +683,12 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
     renderSecurityScreen({ user: admin }),
     renderTransactionsScreen({ state: repository.state, user: admin }),
     renderLegalScreen(),
-    renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "overview" }),
-    treasuryHtml
+    overviewHtml,
+    membersHtml,
+    memberDetailHtml,
+    treasuryHtml,
+    txSearchHtml,
+    auditsHtml
   ]) {
     assert.ok(typeof html === "string" && html.length > 100);
   }
