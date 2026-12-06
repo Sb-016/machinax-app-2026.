@@ -132,7 +132,7 @@ function renderMemberDetailView({ state, member }) {
           <div class="display-title">${escapeHtml(member.fullName)}</div>
           <div class="text-xs mono text-neon">${escapeHtml(member.memberId)} • ${escapeHtml(member.role.toUpperCase())}</div>
         </div>
-        ${pillHtml(member.verificationStatus, member.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
+        ${pillHtml(member.verificationStatus, member.verificationStatus === "VERIFIED" ? "emerald" : member.verificationStatus === "PENDING_REVIEW" ? "neon" : member.verificationStatus === "REJECTED" ? "coral" : "amber")}
       </div>
       <div class="divider"></div>
       ${kvRowHtml("Email Address", member.email)}
@@ -141,12 +141,15 @@ function renderMemberDetailView({ state, member }) {
       ${kvRowHtml("Registration Date", formatDateTime(member.createdAt))}
       ${kvRowHtml("Account Status", member.isSuspended ? `Suspended (${member.suspensionReason || "Hold"})` : "Active", member.isSuspended ? "text-coral" : "text-emerald")}
       ${kvRowHtml("KYC Verification", member.verificationStatus + (member.kycDocumentRef ? ` (${member.kycDocumentRef})` : ""))}
+      ${member.kycRejectionReason ? kvRowHtml("KYC Rejection Reason", member.kycRejectionReason, "text-coral") : ""}
+      ${member.kycReviewedAt ? kvRowHtml("KYC Reviewed", `${formatDateTime(member.kycReviewedAt)}${member.kycReviewedByName ? ` by ${member.kycReviewedByName}` : ""}`) : ""}
       ${kvRowHtml("Referral Code", member.referralCode)}
       ${member.referredByCode ? kvRowHtml("Referred By", member.referredByCode) : ""}
       <div class="row" style="flex-wrap:wrap;margin-top:6px;">
         <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-update-balance" data-id="${escapeHtml(member.id)}">Update Balance</button>
         ${member.verificationStatus !== "VERIFIED" ? `
-          <button class="btn btn-outline btn-sm" style="flex:1;" data-action="admin-verify-user" data-id="${escapeHtml(member.id)}">Approve KYC</button>
+          <button class="btn btn-outline btn-sm" style="flex:1;" data-action="admin-approve-kyc" data-id="${escapeHtml(member.id)}" ${String(member.kycDocumentRef || "").trim().length < 4 ? "disabled title=\"Member has not submitted a KYC document reference yet\"" : ""}>Approve KYC</button>
+          <button class="btn btn-danger btn-sm" data-action="admin-open-reject-kyc" data-id="${escapeHtml(member.id)}">Reject KYC</button>
         ` : ""}
         <button class="btn ${member.isSuspended ? "btn-primary" : "btn-danger"} btn-sm"
           data-action="admin-toggle-suspend"
@@ -320,6 +323,8 @@ export function renderAdminDashboardScreen({
   userSearch = "",
   userStatusFilter = "ALL",
   selectedMemberId = "",
+  kycStatusFilter = "ALL",
+  kycSearch = "",
   depositStatusFilter = "ALL",
   depositSearch = "",
   txSearch = "",
@@ -337,6 +342,7 @@ export function renderAdminDashboardScreen({
   const filteredUsers = state.users.filter((u) => {
     if (userStatusFilter === "ACTIVE" && u.isSuspended) return false;
     if (userStatusFilter === "SUSPENDED" && !u.isSuspended) return false;
+    if (userStatusFilter === "PENDING_REVIEW" && u.verificationStatus !== "PENDING_REVIEW") return false;
     if (userStatusFilter === "VERIFIED" && u.verificationStatus !== "VERIFIED") return false;
     if (userStatusFilter === "UNVERIFIED" && u.verificationStatus === "VERIFIED") return false;
     if (!uq) return true;
@@ -348,6 +354,26 @@ export function renderAdminDashboardScreen({
       String(u.mpesaNumber || "").toLowerCase().includes(uq)
     );
   });
+
+  const kq = kycSearch.trim().toLowerCase();
+  const kycOrder = { PENDING_REVIEW: 0, REJECTED: 1, UNVERIFIED: 2, VERIFIED: 3 };
+  const kycUsers = [...state.users]
+    .filter((u) => {
+      if (kycStatusFilter !== "ALL" && u.verificationStatus !== kycStatusFilter) return false;
+      if (!kq) return true;
+      return (
+        u.fullName.toLowerCase().includes(kq) ||
+        u.memberId.toLowerCase().includes(kq) ||
+        u.email.toLowerCase().includes(kq) ||
+        String(u.phoneNumber || "").toLowerCase().includes(kq) ||
+        String(u.kycDocumentRef || "").toLowerCase().includes(kq)
+      );
+    })
+    .sort((a, b) => {
+      const rankDiff = (kycOrder[a.verificationStatus] ?? 9) - (kycOrder[b.verificationStatus] ?? 9);
+      if (rankDiff !== 0) return rankDiff;
+      return b.createdAt - a.createdAt;
+    });
 
   const selectedMember = selectedMemberId ? state.users.find((u) => u.id === selectedMemberId) : null;
 
@@ -416,6 +442,7 @@ export function renderAdminDashboardScreen({
       <div class="tabs">
         <button class="tab-btn ${activeTab === "overview" ? "active" : ""}" data-action="admin-tab" data-tab="overview">Summary</button>
         <button class="tab-btn ${activeTab === "members" ? "active" : ""}" data-action="admin-tab" data-tab="members">Members (${metrics.totalRegisteredUsers})</button>
+        <button class="tab-btn ${activeTab === "kyc" ? "active" : ""}" data-action="admin-tab" data-tab="kyc">KYC (${metrics.pendingKycCount ?? 0})</button>
         <button class="tab-btn ${activeTab === "treasury" ? "active" : ""}" data-action="admin-tab" data-tab="treasury">Deposits (${metrics.pendingDepositsCount})</button>
         <button class="tab-btn ${activeTab === "transactions" ? "active" : ""}" data-action="admin-tab" data-tab="transactions">Transactions (${state.transactions.length})</button>
         <button class="tab-btn ${activeTab === "machines" ? "active" : ""}" data-action="admin-tab" data-tab="machines">Machines</button>
@@ -565,7 +592,7 @@ export function renderAdminDashboardScreen({
             </div>
             <input id="admin-user-search" class="input" value="${escapeHtml(userSearch)}" placeholder="Search by name, phone number, email, or member ID..." />
             <div class="chips-scroll">
-              ${["ALL", "ACTIVE", "VERIFIED", "UNVERIFIED", "SUSPENDED"].map((st) => `
+              ${["ALL", "ACTIVE", "PENDING_REVIEW", "VERIFIED", "UNVERIFIED", "SUSPENDED"].map((st) => `
                 <button class="chip ${userStatusFilter === st ? "active" : ""}" data-action="admin-user-status" data-status="${st}">${st}</button>
               `).join("")}
             </div>
@@ -580,10 +607,11 @@ export function renderAdminDashboardScreen({
                         <div class="text-xs mono text-neon">${escapeHtml(u.memberId)} • ${escapeHtml(u.phoneNumber || u.mpesaNumber || "No phone")}</div>
                         <div class="text-xs text-sage">${escapeHtml(u.email)}</div>
                         <div class="text-xs text-sage">Registered: ${escapeHtml(formatDateOnly(u.createdAt))} • Role: ${escapeHtml(u.role)}</div>
+                        ${u.kycDocumentRef ? `<div class="text-xs mono text-neon">KYC Doc: ${escapeHtml(u.kycDocumentRef)}</div>` : ""}
                       </div>
                       <div class="col" style="align-items:flex-end;gap:4px;">
                         ${pillHtml(u.isSuspended ? "SUSPENDED" : "ACTIVE", u.isSuspended ? "coral" : "emerald")}
-                        ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
+                        ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : u.verificationStatus === "PENDING_REVIEW" ? "neon" : u.verificationStatus === "REJECTED" ? "coral" : "amber")}
                       </div>
                     </div>
                     ${kvRowHtml("Available Wallet", formatKes(u.availableBalanceKes), "text-neon")}
@@ -592,7 +620,8 @@ export function renderAdminDashboardScreen({
                       <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-member" data-id="${escapeHtml(u.id)}">Open Profile</button>
                       <button class="btn btn-outline btn-sm" data-action="admin-open-update-balance" data-id="${escapeHtml(u.id)}">Update Balance</button>
                       ${u.verificationStatus !== "VERIFIED" ? `
-                        <button class="btn btn-ghost btn-sm" data-action="admin-verify-user" data-id="${escapeHtml(u.id)}">Approve KYC</button>
+                        <button class="btn btn-ghost btn-sm" data-action="admin-approve-kyc" data-id="${escapeHtml(u.id)}" ${String(u.kycDocumentRef || "").trim().length < 4 ? "disabled title=\"No KYC doc submitted\"" : ""}>Approve KYC</button>
+                        <button class="btn btn-danger btn-sm" data-action="admin-open-reject-kyc" data-id="${escapeHtml(u.id)}">Reject KYC</button>
                       ` : ""}
                       <button class="btn ${u.isSuspended ? "btn-primary" : "btn-danger"} btn-sm"
                         data-action="admin-toggle-suspend"
@@ -606,6 +635,60 @@ export function renderAdminDashboardScreen({
             </div>
           `
       ) : ""}
+
+      ${activeTab === "kyc" ? `
+        <div class="row-between">
+          <div class="fw-bold">KYC Compliance &amp; Verification Review</div>
+          <div class="text-xs text-sage">${kycUsers.length} shown</div>
+        </div>
+        <div class="grid-2">
+          <div class="card" style="padding:10px 12px;">
+            <div class="text-xs text-sage">Pending / Verified</div>
+            <div class="fw-bold"><span class="text-neon">${metrics.pendingKycCount ?? 0}</span> / <span class="text-emerald">${metrics.verifiedUsers}</span></div>
+          </div>
+          <div class="card" style="padding:10px 12px;">
+            <div class="text-xs text-sage">Rejected / Unverified</div>
+            <div class="fw-bold"><span class="text-coral">${metrics.rejectedKycCount ?? 0}</span> / <span class="text-amber">${metrics.unverifiedKycCount ?? 0}</span></div>
+          </div>
+        </div>
+        <input id="admin-kyc-search" class="input" value="${escapeHtml(kycSearch)}" placeholder="Search by member name, ID, phone, email, or KYC document ref..." />
+        <div class="chips-scroll">
+          ${["ALL", "PENDING_REVIEW", "VERIFIED", "REJECTED", "UNVERIFIED"].map((st) => `
+            <button class="chip ${kycStatusFilter === st ? "active" : ""}" data-action="admin-kyc-status" data-status="${st}">${st}</button>
+          `).join("")}
+        </div>
+        <div class="col">
+          ${kycUsers.length === 0
+            ? `<div class="card text-xs text-sage">No member verification records match this filter.</div>`
+            : kycUsers.map((u) => {
+              const hasDoc = String(u.kycDocumentRef || "").trim().length >= 4;
+              return `
+                <div class="card ${u.verificationStatus === "PENDING_REVIEW" ? "highlighted" : ""} col">
+                  <div class="row-between" style="align-items:flex-start;">
+                    <div style="min-width:0;flex:1;">
+                      <div class="fw-bold text-sm">${escapeHtml(u.fullName)}</div>
+                      <div class="text-xs mono text-neon">${escapeHtml(u.memberId)} • ${escapeHtml(u.phoneNumber || "No phone")}</div>
+                      <div class="text-xs text-sage">${escapeHtml(u.email)} • Joined ${escapeHtml(formatDateOnly(u.createdAt))}</div>
+                      <div class="text-xs mono" style="margin-top:4px;">
+                        Document Ref: <strong class="${hasDoc ? "text-neon" : "text-amber"}">${escapeHtml(u.kycDocumentRef || "Not submitted")}</strong>
+                      </div>
+                      ${u.kycReviewedAt ? `<div class="text-xs text-sage">Reviewed: ${escapeHtml(formatDateTime(u.kycReviewedAt))}${u.kycReviewedByName ? ` by ${escapeHtml(u.kycReviewedByName)}` : ""}</div>` : ""}
+                      ${u.kycRejectionReason ? `<div class="text-xs text-coral">Rejection Reason: ${escapeHtml(u.kycRejectionReason)}</div>` : ""}
+                    </div>
+                    ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : u.verificationStatus === "PENDING_REVIEW" ? "neon" : u.verificationStatus === "REJECTED" ? "coral" : "amber")}
+                  </div>
+                  <div class="row" style="flex-wrap:wrap;">
+                    <button class="btn btn-ghost btn-sm" data-action="admin-open-member" data-id="${escapeHtml(u.id)}">Open Profile</button>
+                    ${u.verificationStatus !== "VERIFIED" ? `
+                      <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-approve-kyc" data-id="${escapeHtml(u.id)}" ${hasDoc ? "" : "disabled title=\"Waiting for member to submit document reference\""}>Approve KYC</button>
+                      <button class="btn btn-danger btn-sm" data-action="admin-open-reject-kyc" data-id="${escapeHtml(u.id)}">Reject KYC</button>
+                    ` : ""}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+        </div>
+      ` : ""}
 
       ${activeTab === "treasury" ? `
         <div class="row-between">

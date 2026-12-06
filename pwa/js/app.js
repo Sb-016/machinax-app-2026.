@@ -1,4 +1,4 @@
-import { repository } from "./repository.js";
+import { repository, resolvePostAuthRoute } from "./repository.js";
 import { MPESA_DEPOSIT_PHONE } from "./seed.js";
 import {
   calculateEarningsBreakdown,
@@ -55,6 +55,8 @@ const ui = {
   adminUserSearch: "",
   adminUserStatusFilter: "ALL",
   adminSelectedMemberId: "",
+  adminKycSearch: "",
+  adminKycStatusFilter: "ALL",
   adminDepositStatusFilter: "ALL",
   adminDepositSearch: "",
   adminTxSearch: "",
@@ -70,7 +72,7 @@ const ui = {
   withdrawIdempotencyKey: generateId("IDEMP"),
   deferredInstallPrompt: null,
   isStandalone: window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true,
-  modal: null // { type: "install-guide" | "reject-wd" | "paid-wd" | "approve-dep" | "reject-dep" | "fail-dep" | "update-balance", id?: string }
+  modal: null // { type: "install-guide" | "reject-wd" | "paid-wd" | "approve-dep" | "reject-dep" | "fail-dep" | "update-balance" | "reject-kyc", id?: string }
 };
 
 function showToast(message) {
@@ -328,6 +330,31 @@ function renderModalHtml() {
       </div>
     `;
   }
+  if (ui.modal.type === "reject-kyc") {
+    const member = repository.state.users.find((u) => u.id === ui.modal.id);
+    if (!member) return "";
+    return `
+      <div class="modal-backdrop" data-action="close-modal">
+        <div class="modal-card col">
+          <div class="row-between">
+            <div class="display-title">Reject Member KYC</div>
+            <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
+          </div>
+          <div class="text-xs text-sage">
+            <strong>${escapeHtml(member.fullName)}</strong> (${escapeHtml(member.memberId)})<br/>
+            Submitted Ref: <span class="mono text-neon">${escapeHtml(member.kycDocumentRef || "Not submitted")}</span>
+          </div>
+          <form id="form-admin-reject-kyc" data-id="${escapeHtml(member.id)}" class="col">
+            <div class="field">
+              <label for="kyc-reject-reason">Rejection Reason (min 4 chars)</label>
+              <input id="kyc-reject-reason" name="reason" class="input" required minlength="4" placeholder="e.g. National ID number does not match profile" />
+            </div>
+            <button type="submit" class="btn btn-danger btn-full">Confirm KYC Rejection</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
   return "";
 }
 
@@ -346,7 +373,7 @@ function renderApp() {
   } else if (!user && activeRoute !== "admin") {
     activeRoute = "auth";
   } else if (user && activeRoute === "auth") {
-    activeRoute = "home";
+    activeRoute = admin ? "admin" : "home";
   }
 
   let contentHtml = "";
@@ -428,6 +455,8 @@ function renderApp() {
             userSearch: ui.adminUserSearch,
             userStatusFilter: ui.adminUserStatusFilter,
             selectedMemberId: ui.adminSelectedMemberId,
+            kycStatusFilter: ui.adminKycStatusFilter,
+            kycSearch: ui.adminKycSearch,
             depositStatusFilter: ui.adminDepositStatusFilter,
             depositSearch: ui.adminDepositSearch,
             txSearch: ui.adminTxSearch,
@@ -652,6 +681,10 @@ function attachGlobalEvents() {
           ui.adminUserStatusFilter = target.dataset.status || "ALL";
           renderApp();
           break;
+        case "admin-kyc-status":
+          ui.adminKycStatusFilter = target.dataset.status || "ALL";
+          renderApp();
+          break;
         case "admin-open-member":
           ui.adminTab = "members";
           ui.adminSelectedMemberId = target.dataset.id || "";
@@ -709,9 +742,14 @@ function attachGlobalEvents() {
           ui.modal = { type: "paid-wd", id: target.dataset.id };
           renderApp();
           break;
+        case "admin-approve-kyc":
         case "admin-verify-user":
-          await repository.adminVerifyUser(target.dataset.id);
-          showToast("Member account verified.");
+          await repository.adminReviewKyc(target.dataset.id, "VERIFIED");
+          showToast("Member KYC approved and recorded in audit log.");
+          break;
+        case "admin-open-reject-kyc":
+          ui.modal = { type: "reject-kyc", id: target.dataset.id };
+          renderApp();
           break;
         case "admin-toggle-suspend": {
           const suspend = target.dataset.suspend === "1";
@@ -752,8 +790,10 @@ function attachGlobalEvents() {
       if (form.id === "form-login") {
         await repository.loginUser(data.get("email"), data.get("password"));
         ui.emailNotice = "";
-        ui.route = "home";
-        showToast("Welcome back to MACHINAX.");
+        const loggedAdmin = repository.getCurrentAdmin();
+        ui.route = loggedAdmin ? "admin" : "home";
+        window.history.replaceState({ route: ui.route }, "", `#${ui.route}`);
+        showToast(loggedAdmin ? "Signed in to MACHINAX Admin Portal." : "Welcome back to MACHINAX.");
         renderApp();
       } else if (form.id === "form-register") {
         const result = await repository.registerUser({
@@ -769,7 +809,7 @@ function attachGlobalEvents() {
           showToast("Confirmation email sent.");
           renderApp();
         } else {
-          ui.route = "home";
+          ui.route = repository.getCurrentAdmin() ? "admin" : "home";
           showToast("Member account created!");
           renderApp();
         }
@@ -797,13 +837,13 @@ function attachGlobalEvents() {
         ui.recoverTarget = "";
         ui.recoveryMode = false;
         ui.emailNotice = "";
-        ui.route = "home";
+        ui.route = repository.getCurrentAdmin() ? "admin" : "home";
         showToast("Password reset successful! Signed in.");
         renderApp();
       } else if (form.id === "form-complete-recovery") {
         await repository.completePasswordRecovery(data.get("newPassword"));
         ui.recoveryMode = false;
-        ui.route = "home";
+        ui.route = repository.getCurrentAdmin() ? "admin" : "home";
         showToast("Password updated successfully.");
         renderApp();
       } else if (form.id === "form-confirm-purchase") {
@@ -930,6 +970,11 @@ function attachGlobalEvents() {
         ui.modal = null;
         showToast("Withdrawal marked PAID with M-Pesa receipt.");
         renderApp();
+      } else if (form.id === "form-admin-reject-kyc") {
+        await repository.adminReviewKyc(form.dataset.id, "REJECTED", data.get("reason"));
+        ui.modal = null;
+        showToast("Member KYC rejected and logged in audit history.");
+        renderApp();
       }
     } catch (err) {
       showToast(err?.message || "Operation failed.");
@@ -965,6 +1010,9 @@ function attachGlobalEvents() {
     } else if (el.id === "admin-user-search") {
       ui.adminUserSearch = el.value;
       rerenderKeepFocus("admin-user-search", el.selectionStart);
+    } else if (el.id === "admin-kyc-search") {
+      ui.adminKycSearch = el.value;
+      rerenderKeepFocus("admin-kyc-search", el.selectionStart);
     } else if (el.id === "admin-deposit-search") {
       ui.adminDepositSearch = el.value;
       rerenderKeepFocus("admin-deposit-search", el.selectionStart);
@@ -1060,6 +1108,21 @@ async function registerServiceWorker() {
   }
 }
 
+function cleanAuthCallbackUrl(targetRoute) {
+  repository.clearAuthCallbackMeta();
+  if (typeof window === "undefined" || !window.history?.replaceState) return;
+  const search = new URLSearchParams(window.location.search || "");
+  for (const key of ["code", "token_hash", "type", "auth_portal", "error", "error_code", "error_description"]) {
+    search.delete(key);
+  }
+  const qs = search.toString();
+  const nextHash = PRIMARY_ROUTES.has(targetRoute) || targetRoute === "admin" || targetRoute === "calculator"
+    ? `#${targetRoute}`
+    : "";
+  const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${nextHash}`;
+  window.history.replaceState({ route: targetRoute }, "", cleanUrl);
+}
+
 async function bootstrap() {
   attachGlobalEvents();
   repository.onPasswordRecovery(() => {
@@ -1067,19 +1130,75 @@ async function bootstrap() {
     renderApp();
   });
   repository.subscribe(() => renderApp());
+  repository.onAuthChange(({ event, user, admin, callbackMeta, authError }) => {
+    if (event === "SIGNED_IN" || event === "INITIAL_SESSION" || event === "USER_UPDATED") {
+      const nextRoute = resolvePostAuthRoute({
+        user,
+        admin,
+        currentRoute: ui.route,
+        explicitHash: "",
+        hasAuthCallback: Boolean(callbackMeta?.hasCallback),
+        authEvent: event,
+        recoveryMode: ui.recoveryMode,
+        isInitialLaunch: false
+      });
+      if (nextRoute !== ui.route) {
+        ui.route = nextRoute;
+      }
+      if (user && callbackMeta?.hasCallback) {
+        cleanAuthCallbackUrl(ui.route);
+        if (event === "SIGNED_IN") {
+          showToast(admin ? "Signed in to MACHINAX Admin Portal." : "Signed in to MACHINAX.");
+        }
+      }
+      if (authError && !user) {
+        ui.emailNotice = authError;
+      }
+      renderApp();
+    } else if (event === "SIGNED_OUT") {
+      if (ui.route !== "admin") {
+        ui.route = "auth";
+      }
+      renderApp();
+    }
+  });
+
   try {
     await repository.init();
   } catch (err) {
     console.error("Bootstrap initialization failed:", err);
   }
 
-  const hash = window.location.hash.replace("#", "");
-  if (PRIMARY_ROUTES.has(hash) || hash === "calculator" || hash === "admin") {
-    ui.route = hash;
+  const rawHash = window.location.hash.replace(/^#/, "");
+  const explicitHash = PRIMARY_ROUTES.has(rawHash) || rawHash === "calculator" || rawHash === "admin"
+    ? rawHash
+    : "";
+  const user = repository.getCurrentUser();
+  const admin = repository.getCurrentAdmin();
+  const callbackMeta = repository.lastAuthCallbackMeta;
+
+  ui.route = resolvePostAuthRoute({
+    user,
+    admin,
+    currentRoute: explicitHash || ui.route,
+    explicitHash,
+    hasAuthCallback: Boolean(callbackMeta?.hasCallback),
+    authEvent: user && callbackMeta?.hasCallback ? "SIGNED_IN" : "",
+    recoveryMode: ui.recoveryMode,
+    isInitialLaunch: true
+  });
+
+  if (callbackMeta?.hasCallback && user) {
+    cleanAuthCallbackUrl(ui.route);
   }
+  if (repository.lastAuthError && !user) {
+    ui.emailNotice = repository.lastAuthError;
+    showToast(repository.lastAuthError);
+  }
+
   const params = new URLSearchParams(window.location.search);
   const refParam = params.get("ref");
-  if (refParam && !repository.getCurrentUser()) {
+  if (refParam && !user) {
     ui.authTab = "register";
   }
 

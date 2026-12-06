@@ -53,9 +53,12 @@ function mapUserRow(profile, wallet) {
     fullName: profile.full_name,
     phoneNumber: profile.phone_number || "",
     email: profile.email,
-    role: profile.role || "member",
+    role: String(profile.role || "member").trim().toLowerCase() || "member",
     verificationStatus: profile.verification_status || "UNVERIFIED",
     kycDocumentRef: profile.kyc_document_ref || "",
+    kycRejectionReason: profile.kyc_rejection_reason || "",
+    kycReviewedAt: profile.kyc_reviewed_at ? new Date(profile.kyc_reviewed_at).getTime() : null,
+    kycReviewedByName: profile.kyc_reviewed_by_name || "",
     mpesaNumber: profile.mpesa_number || profile.phone_number || "",
     availableBalanceKes: Number(wallet?.available_balance_kes ?? 0),
     pendingBalanceKes: Number(wallet?.pending_balance_kes ?? 0),
@@ -254,13 +257,49 @@ function assertOk(result, fallbackMessage) {
   return result?.data;
 }
 
+function inspectAuthCallbackInUrl() {
+  if (typeof window === "undefined") {
+    return { hasCallback: false, authPortal: "", errorMessage: "", code: "", tokenHash: "", type: "", accessToken: "", refreshToken: "" };
+  }
+  const search = new URLSearchParams(window.location.search || "");
+  const rawHash = String(window.location.hash || "").replace(/^#/, "");
+  const hashParams = rawHash.includes("=") ? new URLSearchParams(rawHash) : new URLSearchParams();
+
+  const authPortal = search.get("auth_portal") || (rawHash === "admin" ? "admin" : "");
+  const code = search.get("code") || "";
+  const tokenHash = search.get("token_hash") || "";
+  const type = search.get("type") || hashParams.get("type") || "";
+  const accessToken = hashParams.get("access_token") || "";
+  const refreshToken = hashParams.get("refresh_token") || "";
+  const errMsg =
+    search.get("error_description") ||
+    hashParams.get("error_description") ||
+    search.get("error") ||
+    hashParams.get("error") ||
+    "";
+
+  return {
+    hasCallback: Boolean(code || tokenHash || accessToken || authPortal || errMsg),
+    authPortal,
+    errorMessage: errMsg,
+    code,
+    tokenHash,
+    type,
+    accessToken,
+    refreshToken
+  };
+}
+
 export class MachinaxSupabaseRepository {
   constructor() {
     this.state = createEmptyState(false);
     this.listeners = new Set();
+    this.authListeners = new Set();
     this.client = null;
     this.authUnsubscribe = null;
     this.onPasswordRecoveryCallback = null;
+    this.lastAuthError = "";
+    this.lastAuthCallbackMeta = inspectAuthCallbackInUrl();
     this.refreshSeq = 0;
   }
 
@@ -269,8 +308,25 @@ export class MachinaxSupabaseRepository {
     return () => this.listeners.delete(fn);
   }
 
+  onAuthChange(fn) {
+    this.authListeners.add(fn);
+    return () => this.authListeners.delete(fn);
+  }
+
   notify() {
     for (const fn of this.listeners) fn(this.state);
+  }
+
+  notifyAuth(event) {
+    for (const fn of this.authListeners) {
+      fn({
+        event,
+        user: this.getCurrentUser(),
+        admin: this.getCurrentAdmin(),
+        callbackMeta: this.lastAuthCallbackMeta,
+        authError: this.lastAuthError
+      });
+    }
   }
 
   setClientForTesting(client, configured = true) {
@@ -282,7 +338,18 @@ export class MachinaxSupabaseRepository {
     this.onPasswordRecoveryCallback = cb;
   }
 
+  clearAuthCallbackMeta() {
+    if (this.lastAuthCallbackMeta) {
+      this.lastAuthCallbackMeta = { ...this.lastAuthCallbackMeta, hasCallback: false, authPortal: "" };
+    }
+  }
+
   async init({ forceReload = false } = {}) {
+    this.lastAuthCallbackMeta = inspectAuthCallbackInUrl();
+    if (this.lastAuthCallbackMeta.errorMessage) {
+      this.lastAuthError = this.lastAuthCallbackMeta.errorMessage;
+    }
+
     if (!this.client || forceReload) {
       const cfg = await loadSupabaseConfig({ forceReload });
       if (cfg.isConfigured) {
@@ -297,17 +364,64 @@ export class MachinaxSupabaseRepository {
     }
 
     if (this.client && !this.authUnsubscribe) {
-      const { data } = this.client.auth.onAuthStateChange(async (event) => {
+      const { data } = this.client.auth.onAuthStateChange(async (event, session) => {
         if (event === "PASSWORD_RECOVERY" && this.onPasswordRecoveryCallback) {
           this.onPasswordRecoveryCallback();
         }
-        await this.refresh();
+        await this.refresh(session?.user || null);
+        this.notifyAuth(event);
       });
       this.authUnsubscribe = () => data?.subscription?.unsubscribe();
     }
 
+    if (this.client) {
+      await this.processAuthCallbackIfNeeded();
+    }
+
     await this.refresh();
     return this.state;
+  }
+
+  async processAuthCallbackIfNeeded() {
+    const meta = this.lastAuthCallbackMeta;
+    if (!this.client || !meta || !meta.hasCallback || meta.errorMessage) return;
+
+    try {
+      if (meta.tokenHash && meta.type && typeof this.client.auth.verifyOtp === "function") {
+        const res = await this.client.auth.verifyOtp({
+          token_hash: meta.tokenHash,
+          type: meta.type
+        });
+        if (res?.error) {
+          this.lastAuthError = res.error.message || "Magic link verification failed.";
+        }
+        return;
+      }
+
+      const sessionRes = await this.client.auth.getSession();
+      if (sessionRes?.data?.session?.user) return;
+
+      if (meta.accessToken && meta.refreshToken && typeof this.client.auth.setSession === "function") {
+        const setRes = await this.client.auth.setSession({
+          access_token: meta.accessToken,
+          refresh_token: meta.refreshToken
+        });
+        if (setRes?.error) {
+          this.lastAuthError = setRes.error.message || "Unable to establish session from sign-in link.";
+        }
+        return;
+      }
+
+      if (meta.code && typeof this.client.auth.exchangeCodeForSession === "function") {
+        const exRes = await this.client.auth.exchangeCodeForSession(meta.code);
+        if (exRes?.error) {
+          this.lastAuthError = exRes.error.message || "Unable to complete sign-in link exchange.";
+        }
+      }
+    } catch (err) {
+      this.lastAuthError = err?.message || "Failed to complete authentication link.";
+      console.warn("Auth callback processing warning:", err);
+    }
   }
 
   getCurrentUser() {
@@ -320,7 +434,7 @@ export class MachinaxSupabaseRepository {
     return u;
   }
 
-  async refresh() {
+  async refresh(knownSessionUser = undefined) {
     const seq = ++this.refreshSeq;
     if (!this.client) {
       this.state = createEmptyState(false);
@@ -341,8 +455,11 @@ export class MachinaxSupabaseRepository {
       next.machines = machinesRes.data.map(mapMachineRow);
     }
 
-    const sessionRes = await this.client.auth.getSession();
-    const sessionUser = sessionRes?.data?.session?.user || null;
+    let sessionUser = knownSessionUser;
+    if (sessionUser === undefined) {
+      const sessionRes = await this.client.auth.getSession();
+      sessionUser = sessionRes?.data?.session?.user || null;
+    }
     if (!sessionUser) {
       this.state = next;
       this.notify();
@@ -354,20 +471,33 @@ export class MachinaxSupabaseRepository {
       this.client.from("wallets").select("*").eq("user_id", sessionUser.id).maybeSingle()
     ]);
 
+    if (myProfileRes?.error) {
+      this.lastAuthError = myProfileRes.error.message || "Unable to load member role from Supabase profiles.";
+      console.error("Profile role lookup failed:", myProfileRes.error);
+      this.state = next;
+      this.notify();
+      return this.state;
+    }
+
     const currentUser = mapUserRow(myProfileRes.data, myWalletRes.data);
     if (!currentUser) {
+      this.lastAuthError = "Signed-in account has no profile record in public.profiles yet.";
       this.state = next;
       this.notify();
       return this.state;
     }
 
     if (currentUser.isSuspended) {
+      this.lastAuthError = currentUser.suspensionReason
+        ? `Account suspended: ${currentUser.suspensionReason}`
+        : "Your account is currently suspended.";
       await this.client.auth.signOut();
       this.state = next;
       this.notify();
       return this.state;
     }
 
+    this.lastAuthError = "";
     next.currentUser = currentUser;
     const isAdmin = ADMIN_ROLE_SET.has(currentUser.role);
 
@@ -519,7 +649,9 @@ export class MachinaxSupabaseRepository {
     if (!isValidEmail(cleanEmail)) {
       throw new Error("Enter a valid registered Admin email address.");
     }
-    const redirectUrl = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}#admin` : undefined;
+    const redirectUrl = typeof window !== "undefined"
+      ? `${window.location.origin}${window.location.pathname}?auth_portal=admin`
+      : undefined;
     const res = await client.auth.signInWithOtp({
       email: cleanEmail,
       options: {
@@ -931,14 +1063,49 @@ export class MachinaxSupabaseRepository {
     await this.refresh();
   }
 
-  async adminVerifyUser(userId) {
-    const client = this.requireClient();
-    const res = await client
-      .from("profiles")
-      .update({ verification_status: "VERIFIED" })
-      .eq("id", userId);
-    assertOk(res, "Unable to verify user.");
+  async adminReviewKyc(targetUserId, decision, reason = "") {
+    const client = await this.ensureClient();
+    const normDecision = String(decision || "").trim().toUpperCase();
+    const cleanReason = String(reason || "").trim();
+    if (normDecision !== "VERIFIED" && normDecision !== "REJECTED") {
+      throw new Error("Invalid KYC review decision.");
+    }
+    if (normDecision === "REJECTED" && cleanReason.length < 4) {
+      throw new Error("Provide a KYC rejection reason (at least 4 characters).");
+    }
+
+    const member = this.state.users.find((u) => u.id === targetUserId);
+    if (normDecision === "VERIFIED" && member && String(member.kycDocumentRef || "").trim().length < 4) {
+      throw new Error("Member has not submitted a genuine National ID / Passport document reference yet.");
+    }
+
+    const res = await client.rpc("admin_review_kyc", {
+      p_target_user_id: targetUserId,
+      p_decision: normDecision,
+      p_reason: cleanReason
+    });
+
+    if (res?.error) {
+      const msg = String(res.error.message || "");
+      const missingRpc = /admin_review_kyc|schema cache|could not find the function/i.test(msg);
+      if (missingRpc && normDecision === "VERIFIED") {
+        const fallbackRes = await client
+          .from("profiles")
+          .update({ verification_status: "VERIFIED" })
+          .eq("id", targetUserId);
+        assertOk(fallbackRes, "Unable to verify user.");
+        await this.refresh();
+        return "VERIFIED";
+      }
+      throw new Error(msg || "Unable to review member KYC.");
+    }
+
     await this.refresh();
+    return res?.data || normDecision;
+  }
+
+  async adminVerifyUser(userId) {
+    return this.adminReviewKyc(userId, "VERIFIED");
   }
 
   async publishAnnouncement(admin, title, body) {
@@ -1000,6 +1167,9 @@ export class MachinaxSupabaseRepository {
       activeMembersCount: activeMembers.length,
       suspendedMembersCount: users.length - activeMembers.length,
       verifiedUsers: users.filter((u) => u.verificationStatus === "VERIFIED").length,
+      pendingKycCount: users.filter((u) => u.verificationStatus === "PENDING_REVIEW").length,
+      rejectedKycCount: users.filter((u) => u.verificationStatus === "REJECTED").length,
+      unverifiedKycCount: users.filter((u) => u.verificationStatus === "UNVERIFIED").length,
       machineBuyers: buyers,
       activeInvestmentsCount: activeContracts.length,
       activeCatalogPackagesCount: catalog.filter((m) => m.isActive).length,
@@ -1029,6 +1199,44 @@ export class MachinaxSupabaseRepository {
       outstandingObligationsKes: outstandingContracts + walletLiability
     };
   }
+}
+
+export function resolvePostAuthRoute({
+  user,
+  admin,
+  currentRoute = "home",
+  explicitHash = "",
+  hasAuthCallback = false,
+  authEvent = "",
+  recoveryMode = false,
+  isInitialLaunch = false
+}) {
+  if (recoveryMode) return "auth";
+  if (!user) return currentRoute === "admin" ? "admin" : "auth";
+
+  const isMemberHash = explicitHash && explicitHash !== "admin" && explicitHash !== "auth";
+  if (admin) {
+    if (
+      authEvent === "SIGNED_IN" ||
+      hasAuthCallback ||
+      currentRoute === "auth" ||
+      explicitHash === "admin" ||
+      (isInitialLaunch && !isMemberHash)
+    ) {
+      return "admin";
+    }
+    return currentRoute || "admin";
+  }
+
+  if (
+    authEvent === "SIGNED_IN" ||
+    hasAuthCallback ||
+    currentRoute === "auth" ||
+    (isInitialLaunch && (!isMemberHash || explicitHash === "admin"))
+  ) {
+    return "home";
+  }
+  return currentRoute === "admin" ? "admin" : currentRoute || "home";
 }
 
 export const repository = new MachinaxSupabaseRepository();

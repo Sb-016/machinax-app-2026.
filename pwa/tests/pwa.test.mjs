@@ -15,7 +15,7 @@ import {
 } from "../js/security.js";
 import { initialMachines } from "../js/seed.js";
 import { getLastSupabaseError, loadSupabaseConfig, validateSupabaseConfig } from "../js/supabase-client.js";
-import { repository } from "../js/repository.js";
+import { repository, resolvePostAuthRoute } from "../js/repository.js";
 import {
   renderAuthScreen,
   renderCalculatorScreen,
@@ -54,9 +54,9 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk, uses v9 network-first JS/config, and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v10 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
-  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v9"'));
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v10"'));
   assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
@@ -163,7 +163,7 @@ test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL block
 
   const fnRegex = /create\s+or\s+replace\s+function\s+(public\.\w+)\s*\([\s\S]*?\)\s*returns[\s\S]*?language\s+(sql|plpgsql)[\s\S]*?as\s+(\$(?:sql|fn)\$)([\s\S]*?)\3\s*;/gi;
   const fns = [...sql.matchAll(fnRegex)];
-  assert.equal(fns.length, 19, "Expected all 19 database functions to match balanced $sql$/$fn$ delimiters");
+  assert.equal(fns.length, 20, "Expected all 20 database functions to match balanced $sql$/$fn$ delimiters");
   const fnNames = new Set(fns.map((f) => f[1]));
   for (const requiredFn of [
     "public.prevent_immutable_record_mutation",
@@ -171,7 +171,8 @@ test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL block
     "public.admin_approve_deposit",
     "public.admin_reject_deposit",
     "public.admin_mark_deposit_failed",
-    "public.admin_update_user_balance"
+    "public.admin_update_user_balance",
+    "public.admin_review_kyc"
   ]) {
     assert.ok(fnNames.has(requiredFn), `Missing RPC ${requiredFn}`);
   }
@@ -221,7 +222,69 @@ test("incremental migration 20261205_admin_portal_upgrade.sql is transactional, 
 
   const fnRegex = /create\s+or\s+replace\s+function\s+(public\.\w+)\s*\([\s\S]*?\)\s*returns[\s\S]*?language\s+(sql|plpgsql)[\s\S]*?as\s+(\$(?:sql|fn)\$)([\s\S]*?)\3\s*;/gi;
   const fns = [...mig.matchAll(fnRegex)];
-  assert.equal(fns.length, 6, "Expected all 6 updated/new PL/pgSQL functions in incremental migration");
+  assert.equal(fns.length, 10, "Expected all 10 helper and RPC functions (4 SQL + 6 PL/pgSQL) in incremental migration");
+  const migFnNames = new Set(fns.map((f) => f[1]));
+  for (const requiredFn of [
+    "public.current_user_role",
+    "public.is_admin",
+    "public.is_finance_admin",
+    "public.is_operations_admin",
+    "public.prevent_immutable_record_mutation",
+    "public.submit_manual_deposit",
+    "public.admin_approve_deposit",
+    "public.admin_reject_deposit",
+    "public.admin_mark_deposit_failed",
+    "public.admin_update_user_balance"
+  ]) {
+    assert.ok(migFnNames.has(requiredFn), `Missing function ${requiredFn} in migration`);
+  }
+  assert.ok(mig.includes("grant execute on function public.submit_manual_deposit(numeric, text, text) to authenticated, service_role;"));
+  assert.ok(mig.includes("notify pgrst, 'reload schema';"));
+
+  let totalRaiseCount = 0;
+  for (const [, fnName, lang, delim, body] of fns) {
+    assert.equal(delim, lang === "sql" ? "$sql$" : "$fn$", `${fnName} delimiter mismatch`);
+    const cleaned = body.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''");
+    const raisesInFn = (cleaned.match(/\braise\s+exception\b/gi) || []).length;
+    totalRaiseCount += raisesInFn;
+    if (lang === "plpgsql") {
+      const begins = (cleaned.match(/\bbegin\b/gi) || []).length;
+      const cases = (cleaned.match(/\bcase\b/gi) || []).length;
+      const endIfs = (cleaned.match(/\bend\s+if\b/gi) || []).length;
+      const endLoops = (cleaned.match(/\bend\s+loop\b/gi) || []).length;
+      const endsPlain = (cleaned.match(/\bend\b/gi) || []).length - endIfs - endLoops;
+      const ifsOnly = (cleaned.match(/\bif\b/gi) || []).length - endIfs;
+      const loopsOnly = (cleaned.match(/\bloop\b/gi) || []).length - endLoops;
+      assert.equal(begins + cases, endsPlain, `${fnName} BEGIN/CASE/END mismatch`);
+      assert.equal(ifsOnly, endIfs, `${fnName} IF/END IF mismatch`);
+      assert.equal(loopsOnly, endLoops, `${fnName} LOOP/END LOOP mismatch`);
+    } else {
+      assert.equal(raisesInFn, 0, `SQL helper ${fnName} must not contain RAISE`);
+    }
+  }
+  const allRaisesInMig = (migNoComments.match(/\braise\b/gi) || []).length;
+  assert.equal(totalRaiseCount, allRaisesInMig, "Every RAISE in migration must be inside a valid PL/pgSQL function");
+});
+
+test("incremental migration 20261206_admin_kyc_review.sql is transactional, non-destructive, and syntactically valid", () => {
+  const migPath = path.join(repoRoot, "supabase", "migrations", "20261206_admin_kyc_review.sql");
+  assert.ok(fs.existsSync(migPath), "Missing KYC review migration script");
+  const mig = fs.readFileSync(migPath, "utf8");
+  assert.ok(/^\s*begin;/m.test(mig));
+  assert.ok(/\bcommit;\s*$/m.test(mig));
+  assert.ok(!mig.includes("$$"));
+
+  const migNoComments = mig.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''");
+  assert.ok(!/\b(drop\s+table|drop\s+column|truncate|delete\s+from)\b/i.test(migNoComments));
+
+  const fnRegex = /create\s+or\s+replace\s+function\s+(public\.\w+)\s*\([\s\S]*?\)\s*returns[\s\S]*?language\s+(sql|plpgsql)[\s\S]*?as\s+(\$(?:sql|fn)\$)([\s\S]*?)\3\s*;/gi;
+  const fns = [...mig.matchAll(fnRegex)];
+  assert.equal(fns.length, 2, "Expected guard_profile_sensitive_columns and admin_review_kyc in KYC migration");
+  const fnNames = new Set(fns.map((f) => f[1]));
+  assert.ok(fnNames.has("public.guard_profile_sensitive_columns"));
+  assert.ok(fnNames.has("public.admin_review_kyc"));
+  assert.ok(mig.includes("grant execute on function public.admin_review_kyc(uuid, text, text) to authenticated, service_role;"));
+  assert.ok(mig.includes("notify pgrst, 'reload schema';"));
 
   let totalRaiseCount = 0;
   for (const [, fnName, lang, delim, body] of fns) {
@@ -241,7 +304,67 @@ test("incremental migration 20261205_admin_portal_upgrade.sql is transactional, 
     assert.equal(loopsOnly, endLoops, `${fnName} LOOP/END LOOP mismatch`);
   }
   const allRaisesInMig = (migNoComments.match(/\braise\b/gi) || []).length;
-  assert.equal(totalRaiseCount, allRaisesInMig, "Every RAISE in migration must be inside a valid PL/pgSQL function");
+  assert.equal(totalRaiseCount, allRaisesInMig);
+});
+
+test("resolvePostAuthRoute routes DB-verified admins to Admin Dashboard and normal members to Member Home", () => {
+  const memberUser = { id: "u1", role: "member", isSuspended: false };
+  const adminUser = { id: "a1", role: "super_admin", isSuspended: false };
+
+  // Magic-link callback with DB admin role -> directly to Admin Dashboard
+  assert.equal(
+    resolvePostAuthRoute({
+      user: adminUser,
+      admin: adminUser,
+      currentRoute: "home",
+      explicitHash: "",
+      hasAuthCallback: true,
+      authEvent: "SIGNED_IN",
+      isInitialLaunch: true
+    }),
+    "admin"
+  );
+
+  // Magic-link callback even with ?auth_portal=admin if DB role is member -> strictly Member Home
+  assert.equal(
+    resolvePostAuthRoute({
+      user: memberUser,
+      admin: null,
+      currentRoute: "admin",
+      explicitHash: "admin",
+      hasAuthCallback: true,
+      authEvent: "SIGNED_IN",
+      isInitialLaunch: true
+    }),
+    "home"
+  );
+
+  // Admin clicking Back to inspect member app stays on home until re-authenticated
+  assert.equal(
+    resolvePostAuthRoute({
+      user: adminUser,
+      admin: adminUser,
+      currentRoute: "home",
+      explicitHash: "",
+      hasAuthCallback: false,
+      authEvent: "USER_UPDATED",
+      isInitialLaunch: false
+    }),
+    "home"
+  );
+
+  // Recovery mode always stays in password reset screen
+  assert.equal(
+    resolvePostAuthRoute({
+      user: adminUser,
+      admin: adminUser,
+      currentRoute: "admin",
+      recoveryMode: true,
+      hasAuthCallback: true,
+      authEvent: "PASSWORD_RECOVERY"
+    }),
+    "auth"
+  );
 });
 
 test("zero demo sign-in, fake balances, or visitor admin claim remain in UI and auth buttons stay responsive", () => {
@@ -486,6 +609,50 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
         w.available_balance_kes = args.p_new_available_balance;
         return { data: w.available_balance_kes, error: null };
       }
+      if (name === "admin_review_kyc") {
+        const prof = tables.profiles.find((row) => row.id === args.p_target_user_id);
+        if (!prof) return { data: null, error: { message: "Member profile not found." } };
+        const dec = String(args.p_decision || "").toUpperCase();
+        if (dec === "VERIFIED") {
+          if (String(prof.kyc_document_ref || "").trim().length < 4) {
+            return { data: null, error: { message: "Member has not submitted a valid KYC document reference yet." } };
+          }
+          prof.verification_status = "VERIFIED";
+          prof.kyc_rejection_reason = "";
+          prof.kyc_reviewed_at = new Date().toISOString();
+          prof.kyc_reviewed_by_name = "Amina Hassan";
+          tables.audit_logs.push({
+            id: `aud_${tables.audit_logs.length + 1}`,
+            actor_id: activeSessionUser.id,
+            actor_role: "super_admin",
+            actor_name: "Amina Hassan",
+            actor_email: "amina@example.co.ke",
+            action: "KYC_APPROVED",
+            target_entity: prof.id,
+            details: `Approved KYC (${prof.kyc_document_ref})`,
+            checksum: "sha256_kyc_ok",
+            created_at: new Date().toISOString()
+          });
+          return { data: "VERIFIED", error: null };
+        }
+        prof.verification_status = "REJECTED";
+        prof.kyc_rejection_reason = args.p_reason;
+        prof.kyc_reviewed_at = new Date().toISOString();
+        prof.kyc_reviewed_by_name = "Amina Hassan";
+        tables.audit_logs.push({
+          id: `aud_${tables.audit_logs.length + 1}`,
+          actor_id: activeSessionUser.id,
+          actor_role: "super_admin",
+          actor_name: "Amina Hassan",
+          actor_email: "amina@example.co.ke",
+          action: "KYC_REJECTED",
+          target_entity: prof.id,
+          details: `Rejected KYC: ${args.p_reason}`,
+          checksum: "sha256_kyc_reject",
+          created_at: new Date().toISOString()
+        });
+        return { data: "REJECTED", error: null };
+      }
       if (name === "request_withdrawal") {
         const wdId = `wd_${tables.withdrawals.length + 1}`;
         tables.withdrawals.push({
@@ -609,6 +776,26 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   assert.equal(manualBal, 1250);
   assert.equal(repository.getCurrentUser().availableBalanceKes, 1250);
 
+  // KYC Management: cannot approve without submitted document ref; reject & approve genuine request with audit logs
+  await assert.rejects(
+    () => repository.adminReviewKyc(admin.id, "VERIFIED"),
+    /not submitted a genuine/i
+  );
+  await repository.submitVerification(admin.id, "34567890");
+  assert.equal(repository.getCurrentUser().verificationStatus, "PENDING_REVIEW");
+
+  await repository.adminReviewKyc(admin.id, "REJECTED", "Document ref unreadable");
+  assert.equal(repository.getCurrentUser().verificationStatus, "REJECTED");
+  assert.equal(repository.getCurrentUser().kycRejectionReason, "Document ref unreadable");
+
+  const rejectedKycScreen = renderVerificationScreen({ user: repository.getCurrentUser() });
+  assert.ok(rejectedKycScreen.includes("Document ref unreadable"));
+  assert.ok(rejectedKycScreen.includes("Resubmit Identity Reference"));
+
+  await repository.submitVerification(admin.id, "98765432");
+  await repository.adminReviewKyc(admin.id, "VERIFIED");
+  assert.equal(repository.getCurrentUser().verificationStatus, "VERIFIED");
+
   const metrics = repository.getAdminMetrics();
   assert.equal(metrics.totalRegisteredUsers, 1);
   assert.equal(metrics.activeMembersCount, 1);
@@ -635,6 +822,10 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   assert.ok(membersHtml.includes("MX-KE-26-0001"));
   assert.ok(membersHtml.includes("Open Profile"));
 
+  const kycHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "kyc" });
+  assert.ok(kycHtml.includes("KYC Compliance"));
+  assert.ok(kycHtml.includes("KE-DOC-98765432"));
+
   const memberDetailHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "members", selectedMemberId: admin.id });
   assert.ok(memberDetailHtml.includes("Back to Members Directory"));
   assert.ok(memberDetailHtml.includes("Purchased Machine Packages"));
@@ -656,6 +847,8 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   const auditsHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "audits" });
   assert.ok(auditsHtml.includes("DEPOSIT_APPROVED"));
   assert.ok(auditsHtml.includes("DEPOSIT_FAILED"));
+  assert.ok(auditsHtml.includes("KYC_APPROVED"));
+  assert.ok(auditsHtml.includes("KYC_REJECTED"));
 
   const marketHtml = renderMarketplaceScreen({ state: repository.state });
   for (let i = 1; i <= 12; i++) {

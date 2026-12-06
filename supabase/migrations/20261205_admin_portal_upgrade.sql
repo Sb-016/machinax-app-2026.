@@ -5,9 +5,14 @@
 
 begin;
 
--- 1. Non-destructive column additions (metadata-only / nullable)
+create extension if not exists pgcrypto;
+
+-- 1. Non-destructive column & default additions (metadata-only / nullable)
 alter table public.transactions
   add column if not exists deposit_id uuid;
+
+alter table public.deposits
+  alter column status set default 'PENDING_CONFIRMATION';
 
 alter table public.deposits
   add column if not exists admin_note text not null default '',
@@ -62,7 +67,48 @@ create trigger trg_immutable_audit_logs
   for each row
   execute function public.prevent_immutable_record_mutation();
 
--- 4. Updated deposit & audit RPCs
+-- 4. Idempotent role helper functions (ensures migration is self-contained)
+create or replace function public.current_user_role()
+returns text
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $sql$
+  select role from public.profiles where id = auth.uid();
+$sql$;
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $sql$
+  select coalesce(public.current_user_role() in ('super_admin', 'finance_admin', 'operations_admin'), false);
+$sql$;
+
+create or replace function public.is_finance_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $sql$
+  select coalesce(public.current_user_role() in ('super_admin', 'finance_admin'), false);
+$sql$;
+
+create or replace function public.is_operations_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $sql$
+  select coalesce(public.current_user_role() in ('super_admin', 'operations_admin'), false);
+$sql$;
+
+-- 5. Updated deposit & audit RPCs
 create or replace function public.submit_manual_deposit(
   p_amount numeric,
   p_phone text,
@@ -541,5 +587,23 @@ begin
   return v_new_bal;
 end;
 $fn$;
+
+-- 5. Ensure PostgREST / Supabase API roles can execute the RPCs and refresh schema cache
+revoke all on function public.submit_manual_deposit(numeric, text, text) from public, anon;
+grant execute on function public.submit_manual_deposit(numeric, text, text) to authenticated, service_role;
+
+revoke all on function public.admin_approve_deposit(uuid, numeric, text, boolean) from public, anon;
+grant execute on function public.admin_approve_deposit(uuid, numeric, text, boolean) to authenticated, service_role;
+
+revoke all on function public.admin_reject_deposit(uuid, text) from public, anon;
+grant execute on function public.admin_reject_deposit(uuid, text) to authenticated, service_role;
+
+revoke all on function public.admin_mark_deposit_failed(uuid, text) from public, anon;
+grant execute on function public.admin_mark_deposit_failed(uuid, text) to authenticated, service_role;
+
+revoke all on function public.admin_update_user_balance(uuid, numeric, text) from public, anon;
+grant execute on function public.admin_update_user_balance(uuid, numeric, text) to authenticated, service_role;
+
+notify pgrst, 'reload schema';
 
 commit;

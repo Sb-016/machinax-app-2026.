@@ -571,6 +571,7 @@ export function renderSupportScreen({ state, user }) {
 export function renderVerificationScreen({ user }) {
   const isVerified = user.verificationStatus === "VERIFIED";
   const isPending = user.verificationStatus === "PENDING_REVIEW";
+  const isRejected = user.verificationStatus === "REJECTED";
   return `
     <div class="topbar">
       <div class="topbar-left">
@@ -590,6 +591,7 @@ export function renderVerificationScreen({ user }) {
         ${kvRowHtml("Member ID", user.memberId)}
         ${kvRowHtml("Registered Phone", user.phoneNumber ? maskPhone(user.phoneNumber) : "Not set")}
         ${kvRowHtml("Document Reference", user.kycDocumentRef || "Not submitted")}
+        ${isRejected && user.kycRejectionReason ? kvRowHtml("Rejection Reason", user.kycRejectionReason, "text-coral") : ""}
       </div>
 
       ${isVerified ? `
@@ -601,8 +603,13 @@ export function renderVerificationScreen({ user }) {
           Your identity reference (${escapeHtml(user.kycDocumentRef)}) is queued for Admin compliance review.
         </div>
       ` : `
+        ${isRejected ? `
+          <div class="card text-xs text-coral">
+            Your previous KYC submission was rejected${user.kycRejectionReason ? `: ${escapeHtml(user.kycRejectionReason)}` : ""}. Please submit a valid Kenyan National ID or Passport reference below.
+          </div>
+        ` : ""}
         <div class="card col">
-          <div class="fw-bold">Submit Identity Reference for Review</div>
+          <div class="fw-bold">${isRejected ? "Resubmit Identity Reference for Review" : "Submit Identity Reference for Review"}</div>
           <div class="text-xs text-sage">
             Accounts can only be marked VERIFIED by an authorized Compliance Admin in PostgreSQL.
           </div>
