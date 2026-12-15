@@ -47,6 +47,8 @@ const ui = {
   recoverChannel: "email",
   recoverTarget: "",
   adminOtpEmail: "",
+  adminAuthNotice: "",
+  adminAuthError: "",
   marketCategory: "ALL",
   marketSearch: "",
   selectedMachineId: "MCH_01",
@@ -544,7 +546,9 @@ function renderApp() {
         : renderAdminLoginScreen({
             user,
             supabaseConfigured: state.supabaseConfigured,
-            adminOtpEmail: ui.adminOtpEmail
+            adminOtpEmail: ui.adminOtpEmail,
+            adminAuthNotice: ui.adminAuthNotice,
+            adminAuthError: ui.adminAuthError
           });
       break;
     default:
@@ -654,6 +658,46 @@ function attachGlobalEvents() {
           break;
         case "admin-reset-otp":
           ui.adminOtpEmail = "";
+          ui.adminAuthNotice = "";
+          ui.adminAuthError = "";
+          renderApp();
+          break;
+        case "admin-resend-otp": {
+          const email = target.dataset.email || ui.adminOtpEmail;
+          if (!email) break;
+          ui.adminAuthError = "";
+          target.disabled = true;
+          try {
+            const cleanEmail = await repository.sendAdminOtp(email);
+            ui.adminOtpEmail = cleanEmail;
+            ui.adminAuthNotice = `Verification link & code re-sent to ${cleanEmail}. Check Inbox and Spam, or tap "Sign In via Member Email & Password".`;
+            showToast(`Admin verification email re-sent to ${cleanEmail}.`);
+          } catch (otpErr) {
+            ui.adminAuthError = otpErr?.message || "Unable to re-send Admin verification email.";
+            ui.adminAuthNotice = "";
+            showToast(ui.adminAuthError);
+          } finally {
+            target.disabled = false;
+          }
+          renderApp();
+          break;
+        }
+        case "admin-go-member-login":
+          ui.authTab = "login";
+          ui.adminAuthError = "";
+          ui.adminAuthNotice = "";
+          navigate("auth");
+          break;
+        case "admin-switch-account":
+          await repository.logoutMember();
+          ui.history = [];
+          ui.recoveryMode = false;
+          ui.recoverTarget = "";
+          ui.adminOtpEmail = "";
+          ui.adminAuthNotice = "";
+          ui.adminAuthError = "";
+          ui.route = "admin";
+          showToast("Signed out. Enter your Admin email or use Member Sign In.");
           renderApp();
           break;
         case "member-logout":
@@ -662,6 +706,8 @@ function attachGlobalEvents() {
           ui.recoveryMode = false;
           ui.recoverTarget = "";
           ui.adminOtpEmail = "";
+          ui.adminAuthNotice = "";
+          ui.adminAuthError = "";
           ui.route = "auth";
           showToast("Signed out safely.");
           renderApp();
@@ -955,8 +1001,8 @@ function attachGlobalEvents() {
           mpesaCode: rawInput,
           smsMessage: rawInput
         });
-        form.reset();
-        showToast(`M-Pesa code ${code} submitted! Wallet updates live on admin approval.`);
+        showToast(`M-Pesa code ${code} detected as PENDING. Wallet updates once admin approves.`);
+        renderApp();
       } else if (form.id === "form-withdraw") {
         await repository.requestWithdrawal(
           data.get("amount"),
@@ -980,13 +1026,17 @@ function attachGlobalEvents() {
         form.reset();
         showToast("Support ticket submitted.");
       } else if (form.id === "form-admin-send-otp") {
+        ui.adminAuthError = "";
         const cleanEmail = await repository.sendAdminOtp(data.get("email"));
         ui.adminOtpEmail = cleanEmail;
-        showToast(`Admin sign-in link & OTP sent to ${cleanEmail}.`);
+        ui.adminAuthNotice = `Sign-in link & verification code sent to ${cleanEmail}. If your Supabase template sends a link without a 6-digit code, tap the link in your email or sign in on the Member tab.`;
+        showToast(`Admin sign-in link & code sent to ${cleanEmail}.`);
         renderApp();
       } else if (form.id === "form-admin-verify-otp") {
+        ui.adminAuthError = "";
         await repository.verifyAdminOtp(data.get("email"), data.get("token"));
         ui.adminOtpEmail = "";
+        ui.adminAuthNotice = "";
         ui.route = "admin";
         showToast("Signed in directly to Admin Console.");
         renderApp();
@@ -1091,7 +1141,13 @@ function attachGlobalEvents() {
         renderApp();
       }
     } catch (err) {
-      showToast(err?.message || "Operation failed.");
+      const errMsg = err?.message || "Operation failed.";
+      if (form.id === "form-admin-send-otp" || form.id === "form-admin-verify-otp") {
+        ui.adminAuthError = errMsg;
+        ui.adminAuthNotice = "";
+        renderApp();
+      }
+      showToast(errMsg);
     } finally {
       if (submitBtn && submitBtn.isConnected) {
         submitBtn.disabled = false;
@@ -1122,11 +1178,11 @@ function attachGlobalEvents() {
       const preview = document.getElementById("dep-sms-preview");
       if (preview) {
         if (parsed.mpesaCode && parsed.extractedAmountKes >= 10) {
-          preview.innerHTML = `Detected Code: <strong class="mono text-neon">${escapeHtml(parsed.mpesaCode)}</strong> • Amount: <strong class="mono text-neon">${escapeHtml(formatKes(parsed.extractedAmountKes))}</strong>`;
+          preview.innerHTML = `Detected Code: <strong class="mono text-neon">${escapeHtml(parsed.mpesaCode)}</strong> • Amount: <strong class="mono text-neon">${escapeHtml(formatKes(parsed.extractedAmountKes))}</strong> • Status: <strong class="text-amber">PENDING</strong>`;
         } else if (parsed.mpesaCode) {
-          preview.innerHTML = `Detected M-Pesa Code: <strong class="mono text-neon">${escapeHtml(parsed.mpesaCode)}</strong>`;
+          preview.innerHTML = `Detected M-Pesa Code: <strong class="mono text-neon">${escapeHtml(parsed.mpesaCode)}</strong> • Status: <strong class="text-amber">PENDING</strong>`;
         } else {
-          preview.textContent = "Paste your Safaricom SMS to auto-detect code and amount.";
+          preview.textContent = "Paste your Safaricom SMS or code to detect it as Pending for admin approval.";
         }
       }
       const amountInput = document.getElementById("dep-amount");

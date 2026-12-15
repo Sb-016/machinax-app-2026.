@@ -151,8 +151,8 @@ export function parseMpesaInput(rawInput) {
 
   let amountKes = null;
   const sentAmtMatch =
-    raw.match(/\bKsh\.?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:sent|paid|transferred|received)/i) ||
-    raw.match(/\bKsh\.?\s*([\d,]+(?:\.\d{1,2})?)/i);
+    raw.match(/\b(?:Ksh|KSh|KES)\.?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:sent|paid|transferred|received)/i) ||
+    raw.match(/\b(?:Ksh|KSh|KES)\.?\s*([\d,]+(?:\.\d{1,2})?)/i);
   if (sentAmtMatch) {
     const parsedNum = Number(String(sentAmtMatch[1]).replace(/,/g, ""));
     if (Number.isFinite(parsedNum) && parsedNum > 0) {
@@ -170,7 +170,7 @@ export function parseMpesaInput(rawInput) {
   }
 
   let extractedCode = "";
-  const confirmedMatch = raw.match(/\b([A-Z0-9]{7,14})\s+Confirmed\b/i);
+  const confirmedMatch = raw.match(/\b([A-Z0-9]{7,14})[\s.,:-]+Confirmed\b/i);
   if (confirmedMatch) {
     extractedCode = confirmedMatch[1].toUpperCase();
   }

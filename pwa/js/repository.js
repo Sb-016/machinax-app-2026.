@@ -561,9 +561,11 @@ export class MachinaxSupabaseRepository {
         : [];
 
       const mergedById = new Map();
-      for (const u of directUsers) mergedById.set(u.id, u);
-      for (const u of rpcUsers) {
+      for (const u of rpcUsers) mergedById.set(u.id, u);
+      for (const u of directUsers) {
         if (!mergedById.has(u.id)) {
+          mergedById.set(u.id, u);
+        } else if (walletMap.has(u.id)) {
           mergedById.set(u.id, u);
         }
       }
@@ -803,29 +805,49 @@ export class MachinaxSupabaseRepository {
     if (!isValidEmail(cleanEmail)) {
       throw new Error("Enter a valid registered Admin email address.");
     }
-    const redirectUrl = typeof window !== "undefined"
-      ? `${window.location.origin}${window.location.pathname}?auth_portal=admin`
+    const baseRedirectUrl = typeof window !== "undefined"
+      ? `${window.location.origin}${window.location.pathname}`
       : undefined;
-    const res = await client.auth.signInWithOtp({
+    let res = await client.auth.signInWithOtp({
       email: cleanEmail,
       options: {
         shouldCreateUser: false,
-        emailRedirectTo: redirectUrl
+        emailRedirectTo: baseRedirectUrl
       }
     });
-    assertOk(res, "Unable to send Admin sign-in OTP.");
+    if (res?.error && /redirect/i.test(String(res.error.message || ""))) {
+      res = await client.auth.signInWithOtp({
+        email: cleanEmail,
+        options: {
+          shouldCreateUser: false
+        }
+      });
+    }
+    if (res?.error) {
+      const msg = String(res.error.message || "");
+      if (/signups not allowed/i.test(msg)) {
+        throw new Error("This email is not registered yet. Register on the Member tab first, then assign an admin role in Supabase SQL Editor.");
+      }
+      if (/rate limit|429|seconds|too many/i.test(msg)) {
+        throw new Error("Supabase email limit reached (default mailer allows 2 emails/hour). Wait briefly, or use Member Sign In with your email & password to open the Admin Dashboard immediately.");
+      }
+      if (/error sending|smtp|mailer/i.test(msg)) {
+        throw new Error("Supabase could not deliver the OTP email. Check your Supabase Auth Email/SMTP settings, or sign in via Member Sign In with your email & password.");
+      }
+      throw new Error(msg || "Unable to send Admin sign-in code.");
+    }
     return cleanEmail;
   }
 
   async verifyAdminOtp(email, token) {
     const client = await this.ensureClient();
     const cleanEmail = String(email || "").trim().toLowerCase();
-    const cleanToken = String(token || "").trim();
+    const cleanToken = String(token || "").trim().replace(/[\s-]+/g, "");
     if (!isValidEmail(cleanEmail)) {
       throw new Error("Enter your Admin email address.");
     }
     if (cleanToken.length < 6) {
-      throw new Error("Enter the 6-digit OTP code sent to your email.");
+      throw new Error("Enter the 6-digit verification code sent to your email.");
     }
     const res = await client.auth.verifyOtp({
       email: cleanEmail,

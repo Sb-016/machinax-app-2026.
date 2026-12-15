@@ -37,8 +37,13 @@ function statusTone(status) {
   }
 }
 
+function isPendingDepositStatus(status) {
+  const s = String(status || "").toUpperCase();
+  return s === "PENDING_CONFIRMATION" || s === "STK_PUSH_SENT" || s === "CALLBACK_RECEIVED" || s === "PENDING";
+}
+
 function depositStatusLabel(status) {
-  if (status === "PENDING_CONFIRMATION" || status === "STK_PUSH_SENT") return "WAITING CONFIRMATION";
+  if (isPendingDepositStatus(status)) return "PENDING";
   if (status === "VERIFIED_CREDITED" || status === "APPROVED") return "APPROVED & CREDITED";
   if (status === "REJECTED") return "REJECTED";
   return status;
@@ -112,6 +117,7 @@ export function renderWalletScreen({ state, user }) {
                   ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">M-Pesa Code: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
                   ${d.mpesaSmsMessage ? `<div class="text-xs text-sage" style="margin-top:3px;word-break:break-word;">SMS: ${escapeHtml(d.mpesaSmsMessage)}</div>` : ""}
                   <div class="text-xs text-sage">${escapeHtml(formatDateTime(d.createdAt))}</div>
+                  ${isPendingDepositStatus(d.status) ? `<div class="text-xs text-amber">Pending — awaiting admin verification</div>` : ""}
                   ${d.failureReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(d.failureReason)}</div>` : ""}
                 </div>
                 ${pillHtml(depositStatusLabel(d.status), statusTone(d.status))}
@@ -159,7 +165,8 @@ export function renderWalletScreen({ state, user }) {
 
 export function renderDepositScreen({ state, user }) {
   const deposits = state.deposits.filter((d) => d.userId === user.id);
-  const pendingCount = deposits.filter((d) => d.status === "PENDING_CONFIRMATION" || d.status === "STK_PUSH_SENT").length;
+  const pendingDeposits = deposits.filter((d) => isPendingDepositStatus(d.status));
+  const pendingCount = pendingDeposits.length;
   return `
     <div class="topbar">
       <div class="topbar-left">
@@ -186,7 +193,7 @@ export function renderDepositScreen({ state, user }) {
             <strong>Step 1:</strong> Open M-Pesa → <strong>Send Money</strong> → enter <strong>${MPESA_DEPOSIT_PHONE}</strong>.<br/>
             <strong>Step 2:</strong> Send your deposit amount in KSh.<br/>
             <strong>Step 3:</strong> Copy and paste your <strong>full M-Pesa SMS message</strong> or confirmation code (e.g. <span class="mono">UCK8912XYZ</span>) below.<br/>
-            <strong>Step 4:</strong> Your wallet reads admin approval and updates immediately in real time.
+            <strong>Step 4:</strong> Your payment stays marked <strong>PENDING</strong> until admin approves it, then your balance updates live.
           </div>
         </div>
       </div>
@@ -194,11 +201,11 @@ export function renderDepositScreen({ state, user }) {
       ${pendingCount > 0 ? `
         <div class="card highlighted col">
           <div class="row-between">
-            <div class="fw-bold text-amber">${pendingCount} Deposit${pendingCount > 1 ? "s" : ""} Waiting for Admin Confirmation</div>
+            <div class="fw-bold text-amber">${pendingCount} Pending Payment${pendingCount > 1 ? "s" : ""} Detected</div>
             <button type="button" class="btn btn-outline btn-sm" data-action="sync-now">Check Status</button>
           </div>
           <div class="text-xs text-sage">
-            Your submitted M-Pesa message is in the admin verification queue. As soon as admin approves it, your balance updates automatically on this screen without reloading.
+            ${pendingDeposits.slice(0, 3).map((d) => `<span class="mono text-neon">${escapeHtml(d.mpesaReceiptNumber || "M-PESA")}</span> (${escapeHtml(formatKes(d.amountKes))})`).join(", ")} ${pendingCount > 3 ? `and ${pendingCount - 3} more ` : ""}— marked <strong>PENDING</strong> until admin approves.
           </div>
         </div>
       ` : ""}
@@ -209,17 +216,17 @@ export function renderDepositScreen({ state, user }) {
           <div class="field">
             <label for="dep-code">M-Pesa SMS Message or Confirmation Code</label>
             <textarea id="dep-code" name="mpesaCode" rows="3" class="textarea mono" required placeholder="Paste full M-Pesa message (e.g. UCK8912XYZ Confirmed. Ksh500.00 sent to 0748185616...) OR just code e.g. UCK8912XYZ"></textarea>
-            <div id="dep-sms-preview" class="text-xs text-sage">Paste your Safaricom SMS to auto-detect code and amount.</div>
+            <div id="dep-sms-preview" class="text-xs text-sage">Paste your Safaricom SMS or code to detect it as Pending for admin approval.</div>
           </div>
           <div class="field">
             <label for="dep-amount">Amount Sent (KSh)</label>
-            <input id="dep-amount" name="amount" type="number" min="10" step="1" class="input" required placeholder="e.g. 500" />
+            <input id="dep-amount" name="amount" type="number" min="10" step="0.01" class="input" required placeholder="e.g. 500" />
           </div>
           <div class="field">
             <label for="dep-phone">Your M-Pesa Phone Number</label>
             <input id="dep-phone" name="phone" class="input" required value="${escapeHtml(user.mpesaNumber || user.phoneNumber || "")}" placeholder="07XX XXX XXX" />
           </div>
-          <button type="submit" class="btn btn-primary btn-full">Submit M-Pesa Message for Confirmation</button>
+          <button type="submit" class="btn btn-primary btn-full">Submit M-Pesa Code (Pending Approval)</button>
         </form>
       </div>
 
@@ -238,6 +245,7 @@ export function renderDepositScreen({ state, user }) {
                   ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">M-Pesa Code: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
                   ${d.mpesaSmsMessage ? `<div class="text-xs text-sage" style="margin-top:3px;word-break:break-word;">SMS: ${escapeHtml(d.mpesaSmsMessage)}</div>` : ""}
                   <div class="text-xs text-sage">From ${escapeHtml(maskPhone(d.mpesaPhone))} • ${escapeHtml(formatDateTime(d.createdAt))}</div>
+                  ${isPendingDepositStatus(d.status) ? `<div class="text-xs text-amber">Pending — awaiting admin verification</div>` : ""}
                   ${d.adminNote ? `<div class="text-xs text-emerald">Admin Note: ${escapeHtml(d.adminNote)}</div>` : ""}
                   ${d.failureReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(d.failureReason)}</div>` : ""}
                 </div>

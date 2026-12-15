@@ -202,6 +202,11 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
   const unreadNotifs = state.notifications.filter((n) => n.userId === user.id && !n.isRead).length;
   const activeAnns = state.announcements.filter((a) => a.isActive);
   const isAdmin = user.role === "super_admin" || user.role === "finance_admin" || user.role === "operations_admin";
+  const pendingDeposits = state.deposits.filter(
+    (d) =>
+      d.userId === user.id &&
+      (d.status === "PENDING_CONFIRMATION" || d.status === "STK_PUSH_SENT" || d.status === "CALLBACK_RECEIVED" || d.status === "PENDING")
+  );
 
   return `
     <div class="page-container">
@@ -258,6 +263,17 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
           </div>
         </div>
       </div>
+
+      ${pendingDeposits.length > 0 ? `
+        <div class="card highlighted clickable row-between" data-action="nav" data-route="deposit">
+          <div style="min-width:0;flex:1;">
+            <div class="fw-bold text-amber">M-Pesa Payment Pending (${pendingDeposits.length})</div>
+            <div class="text-xs text-sage">
+              Code <span class="mono text-neon">${escapeHtml(pendingDeposits[0].mpesaReceiptNumber || "M-PESA")}</span> (${escapeHtml(formatKes(pendingDeposits[0].amountKes))}) stays pending until admin approves.
+            </div>
+          </div>
+          ${pillHtml("PENDING", "amber")}
+        </div>` : ""}
 
       <div class="grid-2">
         <div class="card clickable" data-action="nav" data-route="transactions">

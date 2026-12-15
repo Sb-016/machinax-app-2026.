@@ -282,7 +282,13 @@ function renderMemberDetailView({ state, member }) {
   `;
 }
 
-export function renderAdminLoginScreen({ user, supabaseConfigured, adminOtpEmail = "" }) {
+export function renderAdminLoginScreen({
+  user,
+  supabaseConfigured,
+  adminOtpEmail = "",
+  adminAuthNotice = "",
+  adminAuthError = ""
+}) {
   return `
     <div class="topbar">
       <div class="topbar-left">
@@ -296,6 +302,20 @@ export function renderAdminLoginScreen({ user, supabaseConfigured, adminOtpEmail
     <div class="auth-container">
       ${supabaseConfigNoticeHtml(supabaseConfigured)}
 
+      ${adminAuthError ? `
+        <div class="demo-banner">
+          <span class="text-coral fw-bold">NOTICE</span>
+          <span>${escapeHtml(adminAuthError)}</span>
+        </div>
+      ` : ""}
+
+      ${adminAuthNotice ? `
+        <div class="card highlighted text-xs">
+          <div class="fw-bold text-neon">Verification Email Status</div>
+          <div class="text-sage" style="margin-top:4px;">${escapeHtml(adminAuthNotice)}</div>
+        </div>
+      ` : ""}
+
       ${user ? `
         <div class="card highlighted col">
           <div class="row-between">
@@ -306,11 +326,11 @@ export function renderAdminLoginScreen({ user, supabaseConfigured, adminOtpEmail
             Signed in as <strong>${escapeHtml(user.email)}</strong>. Your account role is currently <span class="mono">${escapeHtml(user.role)}</span>, which does not have Admin Console privileges.
           </div>
           <div class="text-xs text-sage">
-            For security, visitors cannot claim admin access in the browser. A database owner must grant <span class="mono">super_admin</span>, <span class="mono">finance_admin</span>, or <span class="mono">operations_admin</span> in Supabase SQL Editor.
+            To access the Admin Portal, sign in with a database-authorized <span class="mono">super_admin</span>, <span class="mono">finance_admin</span>, or <span class="mono">operations_admin</span> account.
           </div>
-          <div class="row" style="margin-top:8px;">
-            <button class="btn btn-outline" style="flex:1;" data-action="nav" data-route="home">Back to App</button>
-            <button class="btn btn-danger" data-action="member-logout">Sign Out</button>
+          <div class="row" style="margin-top:8px;flex-wrap:wrap;">
+            <button class="btn btn-primary" style="flex:1;" data-action="admin-switch-account">Switch to Admin Account</button>
+            <button class="btn btn-outline" data-action="nav" data-route="home">Back to App</button>
           </div>
         </div>
       ` : `
@@ -320,26 +340,29 @@ export function renderAdminLoginScreen({ user, supabaseConfigured, adminOtpEmail
             ${pillHtml("PASSWORDLESS", "neon")}
           </div>
           <div class="text-xs text-sage">
-            No admin password required. Enter your DB-assigned Admin email to receive a direct sign-in link &amp; 6-digit OTP, or sign in normally on the Member tab for instant Admin Desk access.
+            Enter your registered Admin email to receive a sign-in link &amp; 6-digit verification code via email.
           </div>
 
           ${adminOtpEmail ? `
             <div class="card col" style="background:var(--bg-forest-deep);">
-              <div class="text-xs text-neon fw-bold">OTP / Direct Link Sent</div>
+              <div class="text-xs text-neon fw-bold">Verification Code / Link Sent</div>
               <div class="text-xs text-sage">
-                Check <strong>${escapeHtml(adminOtpEmail)}</strong>. Tap the sign-in link in your email or enter the 6-digit OTP below:
+                Check <strong>${escapeHtml(adminOtpEmail)}</strong> (including Spam/Promotions). Enter the 6-digit verification code below or tap the sign-in link inside your email:
               </div>
               <form id="form-admin-verify-otp" class="col" style="margin-top:4px;">
                 <input type="hidden" name="email" value="${escapeHtml(adminOtpEmail)}" />
                 <div class="field">
-                  <label for="adm-otp">6-Digit Email OTP</label>
-                  <input id="adm-otp" name="token" inputmode="numeric" autocomplete="one-time-code" class="input mono" required minlength="6" maxlength="10" placeholder="123456" />
+                  <label for="adm-otp">6-Digit Email Verification Code</label>
+                  <input id="adm-otp" name="token" inputmode="numeric" autocomplete="one-time-code" class="input mono" required minlength="6" maxlength="12" placeholder="123456" />
                 </div>
                 <button type="submit" class="btn btn-primary btn-full">
-                  Verify OTP &amp; Open Admin Console
+                  Verify Code &amp; Open Admin Console
                 </button>
               </form>
-              <button type="button" class="btn btn-ghost btn-sm" data-action="admin-reset-otp">Use Different Admin Email</button>
+              <div class="row" style="flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline btn-sm" style="flex:1;" data-action="admin-resend-otp" data-email="${escapeHtml(adminOtpEmail)}">Resend Code / Link</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="admin-reset-otp">Change Email</button>
+              </div>
             </div>
           ` : `
             <form id="form-admin-send-otp" class="col" style="margin-top:6px;">
@@ -352,6 +375,16 @@ export function renderAdminLoginScreen({ user, supabaseConfigured, adminOtpEmail
               </button>
             </form>
           `}
+
+          <div class="divider"></div>
+          <div class="col" style="gap:6px;">
+            <div class="text-xs text-sage">
+              Already registered with a password or email limit reached? Sign in on the Member tab — DB-verified admins are routed straight to the Admin Dashboard.
+            </div>
+            <button type="button" class="btn btn-outline btn-full btn-sm" data-action="admin-go-member-login">
+              Sign In via Member Email &amp; Password →
+            </button>
+          </div>
         </div>
       `}
     </div>
@@ -480,7 +513,8 @@ export function renderAdminDashboardScreen({
           <div class="topbar-sub">${escapeHtml(admin.fullName)} • ${escapeHtml(admin.role.toUpperCase())} • Session Active</div>
         </div>
       </div>
-      <div class="row">
+      <div class="row" style="flex-wrap:wrap;gap:6px;">
+        <button class="btn btn-ghost btn-sm" data-action="sync-now">Refresh</button>
         <button class="btn btn-outline btn-sm" data-action="nav" data-route="home">Member App</button>
         <button class="btn btn-danger btn-sm" data-action="member-logout">Sign Out</button>
       </div>
@@ -560,6 +594,25 @@ export function renderAdminDashboardScreen({
             <div class="text-xs text-sage">${metrics.machineBuyers} unique buyers</div>
           </div>
         </div>
+
+        ${(() => {
+          const pendingDeposits = sortedDeposits.filter((d) => normalizeDepositBucket(d.status) === "PENDING");
+          if (pendingDeposits.length === 0) return "";
+          return `
+            <div class="card highlighted col">
+              <div class="row-between">
+                <div>
+                  <div class="fw-bold text-amber">Pending M-Pesa Deposits (${pendingDeposits.length})</div>
+                  <div class="text-xs text-sage">Submitted codes waiting for admin confirmation before crediting wallets.</div>
+                </div>
+                <button class="btn btn-outline btn-sm" data-action="admin-tab" data-tab="treasury">All Deposits</button>
+              </div>
+              <div class="col">
+                ${pendingDeposits.slice(0, 5).map(depositCardHtml).join("")}
+              </div>
+            </div>
+          `;
+        })()}
 
         <div class="card col">
           <div class="row-between">

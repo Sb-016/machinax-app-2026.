@@ -55,9 +55,9 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk, uses v12 network-first JS/config, and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v13 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
-  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v12"'));
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v13"'));
   assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
@@ -473,11 +473,18 @@ test("zero demo sign-in, fake balances, or visitor admin claim remain in UI and 
   const disconnectedAuthHtml = renderAuthScreen({ authTab: "login", canInstall: false, supabaseConfigured: false });
   assert.ok(disconnectedAuthHtml.includes("Supabase Not Connected"));
   assert.ok(!disconnectedAuthHtml.includes("disabled"));
-  const adminHtml = renderAdminLoginScreen({ user: null, supabaseConfigured: true });
+  const adminHtml = renderAdminLoginScreen({
+    user: null,
+    supabaseConfigured: true,
+    adminAuthError: "Rate limit reached"
+  });
   assert.ok(!adminHtml.includes("Claim Super Admin"));
   assert.ok(!adminHtml.includes('type="password"'), "Admin login should not require an admin password field");
+  assert.ok(adminHtml.includes("Rate limit reached"));
+  assert.ok(adminHtml.includes("admin-go-member-login"));
   const adminOtpHtml = renderAdminLoginScreen({ user: null, supabaseConfigured: true, adminOtpEmail: "admin@example.co.ke" });
   assert.ok(adminOtpHtml.includes("form-admin-verify-otp"));
+  assert.ok(adminOtpHtml.includes("admin-resend-otp"));
   const recoverEmailHtml = renderAuthScreen({ authTab: "recover", supabaseConfigured: true, recoverChannel: "email" });
   assert.ok(recoverEmailHtml.includes("Email OTP") && recoverEmailHtml.includes("Phone SMS OTP"));
   const recoverPhoneOtpHtml = renderAuthScreen({ authTab: "recover", supabaseConfigured: true, recoverChannel: "phone", recoverTarget: "+254711223344" });
@@ -499,10 +506,10 @@ test("earnings calculator, M-Pesa SMS parser, and phone helpers work accurately"
   assert.equal(escapeHtml("<b>x</b>"), "&lt;b&gt;x&lt;/b&gt;");
 
   const smsParsed = parseMpesaInput(
-    "UCK8912XYZ Confirmed. Ksh1,500.00 sent to 0748185616 on 9/12/26 at 2:15 PM. New M-PESA balance is Ksh4,200.00."
+    "UCK8912XYZ. Confirmed. KES 1,500.50 sent to 0748185616 on 9/12/26 at 2:15 PM. New M-PESA balance is Ksh4,200.00."
   );
   assert.equal(smsParsed.mpesaCode, "UCK8912XYZ");
-  assert.equal(smsParsed.extractedAmountKes, 1500);
+  assert.equal(smsParsed.extractedAmountKes, 1500.5);
 
   const codeOnly = parseMpesaInput(" uck8912xyz ");
   assert.equal(codeOnly.mpesaCode, "UCK8912XYZ");
@@ -988,10 +995,18 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   assert.ok(depositHtml.includes("0748185616"));
   assert.ok(depositHtml.includes("form-manual-deposit"));
   assert.ok(depositHtml.includes("<textarea"));
+  assert.ok(depositHtml.includes("Pending Payment"));
+  assert.ok(depositHtml.includes("PENDING"));
   assert.ok(!/daraja/i.test(depositHtml));
+
+  const homeWithPendingHtml = renderHomeScreen({ state: repository.state, user: admin, canInstall: false, isStandalone: true });
+  assert.ok(homeWithPendingHtml.includes("M-Pesa Payment Pending"));
+  assert.ok(homeWithPendingHtml.includes("SMS9911ZZZ"));
 
   const overviewHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "overview" });
   assert.ok(overviewHtml.includes("Total Registered Members"));
+  assert.ok(overviewHtml.includes("Pending M-Pesa Deposits"));
+  assert.ok(overviewHtml.includes("SMS9911ZZZ"));
   assert.ok(overviewHtml.includes("New Members &amp; Pending Approvals"));
   assert.ok(overviewHtml.includes("Active Members"));
   assert.ok(overviewHtml.includes("Active Machine Packages"));
