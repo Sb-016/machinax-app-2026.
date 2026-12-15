@@ -13,6 +13,14 @@ import {
   supabaseConfigNoticeHtml
 } from "./illustrations.js";
 
+export function getDirectAdminUrl() {
+  if (typeof window === "undefined" || !window.location) {
+    return "./admin.html";
+  }
+  const basePath = String(window.location.pathname || "/").replace(/[^/]*$/, "");
+  return `${window.location.origin}${basePath}admin.html`;
+}
+
 function normalizeDepositBucket(status) {
   const s = String(status || "").toUpperCase();
   if (s === "VERIFIED_CREDITED" || s === "APPROVED") return "APPROVED";
@@ -379,6 +387,13 @@ export function renderAdminLoginScreen({
           <div class="divider"></div>
           <div class="col" style="gap:6px;">
             <div class="text-xs text-sage">
+              Direct Admin Link (bookmark this URL for 1-tap Admin Portal access):
+            </div>
+            <div class="row" style="gap:6px;align-items:center;">
+              <input class="input mono text-xs" style="flex:1;" readonly value="${escapeHtml(getDirectAdminUrl())}" aria-label="Direct Admin Portal URL" />
+              <button type="button" class="btn btn-outline btn-sm" data-action="copy-admin-link">Copy Link</button>
+            </div>
+            <div class="text-xs text-sage">
               Already registered with a password or email limit reached? Sign in on the Member tab — DB-verified admins are routed straight to the Admin Dashboard.
             </div>
             <button type="button" class="btn btn-outline btn-full btn-sm" data-action="admin-go-member-login">
@@ -653,6 +668,21 @@ export function renderAdminDashboardScreen({
               </div>
             `).join("");
           })()}
+        </div>
+
+        <div class="card highlighted col">
+          <div class="row-between">
+            <div>
+              <div class="fw-bold text-neon">Direct Admin Access Link</div>
+              <div class="text-xs text-sage">Bookmark or open this direct URL on Android or desktop to jump straight to the Admin Dashboard.</div>
+            </div>
+            ${pillHtml("ADMIN URL", "neon")}
+          </div>
+          <input class="input mono text-xs" readonly value="${escapeHtml(getDirectAdminUrl())}" aria-label="Direct Admin Dashboard URL" />
+          <div class="row" style="flex-wrap:wrap;gap:8px;">
+            <button type="button" class="btn btn-primary btn-sm" style="flex:1;" data-action="copy-admin-link">Copy Direct Admin Link</button>
+            <button type="button" class="btn btn-outline btn-sm" data-action="share-admin-link">Share</button>
+          </div>
         </div>
 
         <div class="card highlighted col">

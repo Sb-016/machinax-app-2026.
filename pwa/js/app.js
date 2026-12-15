@@ -32,6 +32,7 @@ import {
   renderWithdrawScreen
 } from "./screens-wallet-profile.js";
 import {
+  getDirectAdminUrl,
   renderAdminDashboardScreen,
   renderAdminLoginScreen
 } from "./screens-admin.js";
@@ -757,6 +758,30 @@ function attachGlobalEvents() {
           }
           break;
         }
+        case "copy-admin-link": {
+          const adminUrl = getDirectAdminUrl();
+          try {
+            await navigator.clipboard?.writeText(adminUrl);
+            showToast(`Copied Direct Admin Link: ${adminUrl}`);
+          } catch {
+            showToast(`Direct Admin Link: ${adminUrl}`);
+          }
+          break;
+        }
+        case "share-admin-link": {
+          const adminUrl = getDirectAdminUrl();
+          if (navigator.share) {
+            await navigator.share({
+              title: "MACHINAX Admin Portal",
+              text: "Direct link to the MACHINAX Admin Dashboard:",
+              url: adminUrl
+            });
+          } else {
+            await navigator.clipboard?.writeText(adminUrl);
+            showToast(`Copied Direct Admin Link: ${adminUrl}`);
+          }
+          break;
+        }
         case "copy-ref": {
           const link = `${window.location.origin}${window.location.pathname}?ref=${encodeURIComponent(target.dataset.code)}`;
           await navigator.clipboard?.writeText(link);
@@ -1305,7 +1330,7 @@ function cleanAuthCallbackUrl(targetRoute) {
   repository.clearAuthCallbackMeta();
   if (typeof window === "undefined" || !window.history?.replaceState) return;
   const search = new URLSearchParams(window.location.search || "");
-  for (const key of ["code", "token_hash", "type", "auth_portal", "error", "error_code", "error_description"]) {
+  for (const key of ["code", "token_hash", "type", "auth_portal", "portal", "error", "error_code", "error_description"]) {
     search.delete(key);
   }
   const qs = search.toString();
@@ -1414,10 +1439,14 @@ async function bootstrap() {
     console.error("Bootstrap initialization failed:", err);
   }
 
+  const params = new URLSearchParams(window.location.search);
+  const portalParam = params.get("portal") || params.get("auth_portal") || "";
   const rawHash = window.location.hash.replace(/^#/, "");
   const explicitHash = PRIMARY_ROUTES.has(rawHash) || rawHash === "calculator" || rawHash === "admin"
     ? rawHash
-    : "";
+    : portalParam === "admin"
+      ? "admin"
+      : "";
   const user = repository.getCurrentUser();
   const admin = repository.getCurrentAdmin();
   const callbackMeta = repository.lastAuthCallbackMeta;
@@ -1441,7 +1470,6 @@ async function bootstrap() {
     showToast(repository.lastAuthError);
   }
 
-  const params = new URLSearchParams(window.location.search);
   const refParam = params.get("ref");
   if (refParam && !user) {
     ui.authTab = "register";

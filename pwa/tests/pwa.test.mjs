@@ -55,9 +55,9 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk, uses v13 network-first JS/config, and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v14 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
-  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v13"'));
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v14"'));
   assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
@@ -134,6 +134,12 @@ test("GitHub Pages workflow, .nojekyll, root fallback index.html, and relative m
   const manifest = JSON.parse(fs.readFileSync(path.join(pwaRoot, "manifest.json"), "utf8"));
   assert.equal(manifest.start_url, "./index.html");
   assert.equal(manifest.scope, "./");
+
+  const adminHtmlEntry = path.join(pwaRoot, "admin.html");
+  assert.ok(fs.existsSync(adminHtmlEntry), "Missing pwa/admin.html direct admin launcher");
+  const adminEntryText = fs.readFileSync(adminHtmlEntry, "utf8");
+  assert.ok(adminEntryText.includes("./index.html"));
+  assert.ok(adminEntryText.includes("#admin"));
 });
 
 test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL blocks, and zero demo users", () => {
@@ -482,6 +488,8 @@ test("zero demo sign-in, fake balances, or visitor admin claim remain in UI and 
   assert.ok(!adminHtml.includes('type="password"'), "Admin login should not require an admin password field");
   assert.ok(adminHtml.includes("Rate limit reached"));
   assert.ok(adminHtml.includes("admin-go-member-login"));
+  assert.ok(adminHtml.includes("copy-admin-link"));
+  assert.ok(adminHtml.includes("admin.html"));
   const adminOtpHtml = renderAdminLoginScreen({ user: null, supabaseConfigured: true, adminOtpEmail: "admin@example.co.ke" });
   assert.ok(adminOtpHtml.includes("form-admin-verify-otp"));
   assert.ok(adminOtpHtml.includes("admin-resend-otp"));
@@ -1005,6 +1013,8 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
 
   const overviewHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "overview" });
   assert.ok(overviewHtml.includes("Total Registered Members"));
+  assert.ok(overviewHtml.includes("Direct Admin Access Link"));
+  assert.ok(overviewHtml.includes("copy-admin-link"));
   assert.ok(overviewHtml.includes("Pending M-Pesa Deposits"));
   assert.ok(overviewHtml.includes("SMS9911ZZZ"));
   assert.ok(overviewHtml.includes("New Members &amp; Pending Approvals"));

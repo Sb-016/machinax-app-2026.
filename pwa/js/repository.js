@@ -271,7 +271,10 @@ function inspectAuthCallbackInUrl() {
   const rawHash = String(window.location.hash || "").replace(/^#/, "");
   const hashParams = rawHash.includes("=") ? new URLSearchParams(rawHash) : new URLSearchParams();
 
-  const authPortal = search.get("auth_portal") || (rawHash === "admin" ? "admin" : "");
+  const authPortal =
+    search.get("auth_portal") ||
+    (search.get("portal") === "admin" ? "admin" : "") ||
+    (rawHash === "admin" ? "admin" : "");
   const code = search.get("code") || "";
   const tokenHash = search.get("token_hash") || "";
   const type = search.get("type") || hashParams.get("type") || "";
