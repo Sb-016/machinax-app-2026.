@@ -174,7 +174,8 @@ export async function getSupabaseClient({ forceReload = false } = {}) {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: true
+        detectSessionInUrl: true,
+        storageKey: "machinax-supabase-auth"
       }
     });
     lastSupabaseError = "";

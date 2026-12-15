@@ -94,6 +94,11 @@ function depositCardHtml(d) {
         <div style="min-width:0;flex:1;">
           <div class="fw-bold text-sm">${escapeHtml(d.userName)} • ${escapeHtml(formatKes(d.amountKes))}</div>
           <div class="text-xs mono text-neon">M-Pesa Code: ${escapeHtml(d.mpesaReceiptNumber || d.checkoutRequestId || d.id)}</div>
+          ${d.mpesaSmsMessage ? `
+            <div class="card text-xs" style="background:var(--bg-forest-deep);padding:8px 10px;margin:6px 0;border-color:rgba(0,255,127,0.28);word-break:break-word;">
+              <span class="mono text-neon fw-bold">M-Pesa SMS:</span> ${escapeHtml(d.mpesaSmsMessage)}
+            </div>
+          ` : ""}
           <div class="text-xs text-sage">Member: ${escapeHtml(d.memberId || d.userId)} • ${escapeHtml(d.userEmail || "No email")}</div>
           <div class="text-xs text-sage">Member Phone: ${escapeHtml(d.userPhone || "N/A")} • Sender Phone: ${escapeHtml(d.mpesaPhone)}</div>
           <div class="text-xs text-sage">Submitted: ${escapeHtml(formatDateTime(d.createdAt))}</div>
@@ -118,6 +123,8 @@ function renderMemberDetailView({ state, member }) {
   const memberContracts = state.userMachines.filter((c) => c.userId === member.id);
   const memberDeposits = state.deposits.filter((d) => d.userId === member.id);
   const memberWithdrawals = state.withdrawals.filter((w) => w.userId === member.id);
+  const memberReferrals = state.referrals.filter((r) => r.referrerUserId === member.id);
+  const memberTickets = state.supportTickets.filter((t) => t.userId === member.id);
   const memberTxs = state.transactions.filter((t) => t.userId === member.id);
 
   return `
@@ -132,7 +139,7 @@ function renderMemberDetailView({ state, member }) {
           <div class="display-title">${escapeHtml(member.fullName)}</div>
           <div class="text-xs mono text-neon">${escapeHtml(member.memberId)} • ${escapeHtml(member.role.toUpperCase())}</div>
         </div>
-        ${pillHtml(member.verificationStatus, member.verificationStatus === "VERIFIED" ? "emerald" : member.verificationStatus === "PENDING_REVIEW" ? "neon" : member.verificationStatus === "REJECTED" ? "coral" : "amber")}
+        ${pillHtml(member.verificationStatus, member.verificationStatus === "VERIFIED" ? "emerald" : member.verificationStatus === "REJECTED" ? "coral" : "amber")}
       </div>
       <div class="divider"></div>
       ${kvRowHtml("Email Address", member.email)}
@@ -146,9 +153,10 @@ function renderMemberDetailView({ state, member }) {
       ${kvRowHtml("Referral Code", member.referralCode)}
       ${member.referredByCode ? kvRowHtml("Referred By", member.referredByCode) : ""}
       <div class="row" style="flex-wrap:wrap;margin-top:6px;">
-        <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-update-balance" data-id="${escapeHtml(member.id)}">Update Balance</button>
+        <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-edit-member" data-id="${escapeHtml(member.id)}">Edit Member Details</button>
+        <button class="btn btn-outline btn-sm" style="flex:1;" data-action="admin-open-update-balance" data-id="${escapeHtml(member.id)}">Update Balance</button>
         ${member.verificationStatus !== "VERIFIED" ? `
-          <button class="btn btn-outline btn-sm" style="flex:1;" data-action="admin-approve-kyc" data-id="${escapeHtml(member.id)}" ${String(member.kycDocumentRef || "").trim().length < 4 ? "disabled title=\"Member has not submitted a KYC document reference yet\"" : ""}>Approve KYC</button>
+          <button class="btn btn-outline btn-sm" data-action="admin-approve-kyc" data-id="${escapeHtml(member.id)}" ${String(member.kycDocumentRef || "").trim().length < 4 ? "disabled title=\"Use Edit Member Details to verify without document ref\"" : ""}>Approve KYC</button>
           <button class="btn btn-danger btn-sm" data-action="admin-open-reject-kyc" data-id="${escapeHtml(member.id)}">Reject KYC</button>
         ` : ""}
         <button class="btn ${member.isSuspended ? "btn-primary" : "btn-danger"} btn-sm"
@@ -182,6 +190,7 @@ function renderMemberDetailView({ state, member }) {
       </div>
       ${kvRowHtml("Total Distributions Received", formatKes(member.totalDistributionsKes), "text-neon")}
       ${kvRowHtml("Total Withdrawals Paid", formatKes(member.totalWithdrawalsKes))}
+      ${kvRowHtml("Referral Earnings", formatKes(member.referralBonusEarnedKes), "text-emerald")}
     </div>
 
     <div class="fw-bold">Purchased Machine Packages (${memberContracts.length})</div>
@@ -226,6 +235,40 @@ function renderMemberDetailView({ state, member }) {
               </div>
               ${pillHtml(w.status, w.status === "PAID" ? "emerald" : w.status === "APPROVED" ? "neon" : w.status === "REJECTED" ? "coral" : "amber")}
             </div>
+          </div>
+        `).join("")}
+    </div>
+
+    <div class="fw-bold">Member Referrals (${memberReferrals.length})</div>
+    <div class="col">
+      ${memberReferrals.length === 0
+        ? `<div class="card text-xs text-sage">No referred members recorded yet.</div>`
+        : memberReferrals.map((r) => `
+          <div class="card row-between">
+            <div>
+              <div class="fw-bold text-sm">${escapeHtml(r.referredMemberName)}</div>
+              <div class="text-xs mono text-sage">${escapeHtml(r.referredMemberId)} • ${escapeHtml(formatDateTime(r.createdAt))}</div>
+            </div>
+            <div style="text-align:right;">
+              <div class="mono text-neon fw-bold">+${escapeHtml(formatKesCompact(r.bonusAmountKes))}</div>
+              ${pillHtml(r.status, "emerald")}
+            </div>
+          </div>
+        `).join("")}
+    </div>
+
+    <div class="fw-bold">Member Support Tickets (${memberTickets.length})</div>
+    <div class="col">
+      ${memberTickets.length === 0
+        ? `<div class="card text-xs text-sage">No support tickets from this member.</div>`
+        : memberTickets.map((t) => `
+          <div class="card col">
+            <div class="row-between">
+              <div class="fw-bold text-sm">${escapeHtml(t.subject)}</div>
+              ${pillHtml(t.status, t.status === "RESOLVED" ? "emerald" : "amber")}
+            </div>
+            <div class="text-xs text-sage">${escapeHtml(t.category)} • ${escapeHtml(formatDateTime(t.createdAt))}</div>
+            <div class="text-xs">${escapeHtml(t.message)}</div>
           </div>
         `).join("")}
     </div>
@@ -342,9 +385,9 @@ export function renderAdminDashboardScreen({
   const filteredUsers = state.users.filter((u) => {
     if (userStatusFilter === "ACTIVE" && u.isSuspended) return false;
     if (userStatusFilter === "SUSPENDED" && !u.isSuspended) return false;
-    if (userStatusFilter === "PENDING_REVIEW" && u.verificationStatus !== "PENDING_REVIEW") return false;
     if (userStatusFilter === "VERIFIED" && u.verificationStatus !== "VERIFIED") return false;
-    if (userStatusFilter === "UNVERIFIED" && u.verificationStatus === "VERIFIED") return false;
+    if (userStatusFilter === "UNVERIFIED" && u.verificationStatus !== "UNVERIFIED") return false;
+    if (userStatusFilter === "REJECTED" && u.verificationStatus !== "REJECTED") return false;
     if (!uq) return true;
     return (
       u.fullName.toLowerCase().includes(uq) ||
@@ -356,10 +399,11 @@ export function renderAdminDashboardScreen({
   });
 
   const kq = kycSearch.trim().toLowerCase();
-  const kycOrder = { PENDING_REVIEW: 0, REJECTED: 1, UNVERIFIED: 2, VERIFIED: 3 };
   const kycUsers = [...state.users]
     .filter((u) => {
-      if (kycStatusFilter !== "ALL" && u.verificationStatus !== kycStatusFilter) return false;
+      const hasDoc = String(u.kycDocumentRef || "").trim().length >= 4;
+      if (kycStatusFilter === "SUBMITTED" && (!hasDoc || u.verificationStatus === "VERIFIED")) return false;
+      if (kycStatusFilter !== "ALL" && kycStatusFilter !== "SUBMITTED" && u.verificationStatus !== kycStatusFilter) return false;
       if (!kq) return true;
       return (
         u.fullName.toLowerCase().includes(kq) ||
@@ -370,8 +414,9 @@ export function renderAdminDashboardScreen({
       );
     })
     .sort((a, b) => {
-      const rankDiff = (kycOrder[a.verificationStatus] ?? 9) - (kycOrder[b.verificationStatus] ?? 9);
-      if (rankDiff !== 0) return rankDiff;
+      const aSub = a.verificationStatus !== "VERIFIED" && String(a.kycDocumentRef || "").trim().length >= 4 ? 0 : a.verificationStatus === "REJECTED" ? 1 : a.verificationStatus === "UNVERIFIED" ? 2 : 3;
+      const bSub = b.verificationStatus !== "VERIFIED" && String(b.kycDocumentRef || "").trim().length >= 4 ? 0 : b.verificationStatus === "REJECTED" ? 1 : b.verificationStatus === "UNVERIFIED" ? 2 : 3;
+      if (aSub !== bSub) return aSub - bSub;
       return b.createdAt - a.createdAt;
     });
 
@@ -432,10 +477,13 @@ export function renderAdminDashboardScreen({
         <button class="icon-btn" data-action="back" aria-label="Back to Member App">←</button>
         <div>
           <div class="topbar-title">MACHINAX Admin Portal</div>
-          <div class="topbar-sub">${escapeHtml(admin.fullName)} • ${escapeHtml(admin.role.toUpperCase())}</div>
+          <div class="topbar-sub">${escapeHtml(admin.fullName)} • ${escapeHtml(admin.role.toUpperCase())} • Session Active</div>
         </div>
       </div>
-      <button class="btn btn-danger btn-sm" data-action="member-logout">Sign Out</button>
+      <div class="row">
+        <button class="btn btn-outline btn-sm" data-action="nav" data-route="home">Member App</button>
+        <button class="btn btn-danger btn-sm" data-action="member-logout">Sign Out</button>
+      </div>
     </div>
 
     <div class="page-container">
@@ -592,7 +640,7 @@ export function renderAdminDashboardScreen({
             </div>
             <input id="admin-user-search" class="input" value="${escapeHtml(userSearch)}" placeholder="Search by name, phone number, email, or member ID..." />
             <div class="chips-scroll">
-              ${["ALL", "ACTIVE", "PENDING_REVIEW", "VERIFIED", "UNVERIFIED", "SUSPENDED"].map((st) => `
+              ${["ALL", "ACTIVE", "VERIFIED", "UNVERIFIED", "REJECTED", "SUSPENDED"].map((st) => `
                 <button class="chip ${userStatusFilter === st ? "active" : ""}" data-action="admin-user-status" data-status="${st}">${st}</button>
               `).join("")}
             </div>
@@ -611,14 +659,15 @@ export function renderAdminDashboardScreen({
                       </div>
                       <div class="col" style="align-items:flex-end;gap:4px;">
                         ${pillHtml(u.isSuspended ? "SUSPENDED" : "ACTIVE", u.isSuspended ? "coral" : "emerald")}
-                        ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : u.verificationStatus === "PENDING_REVIEW" ? "neon" : u.verificationStatus === "REJECTED" ? "coral" : "amber")}
+                        ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : u.verificationStatus === "REJECTED" ? "coral" : "amber")}
                       </div>
                     </div>
                     ${kvRowHtml("Available Wallet", formatKes(u.availableBalanceKes), "text-neon")}
                     ${kvRowHtml("Total Invested", formatKes(u.totalInvestedKes))}
                     <div class="row" style="flex-wrap:wrap;">
                       <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-open-member" data-id="${escapeHtml(u.id)}">Open Profile</button>
-                      <button class="btn btn-outline btn-sm" data-action="admin-open-update-balance" data-id="${escapeHtml(u.id)}">Update Balance</button>
+                      <button class="btn btn-outline btn-sm" data-action="admin-open-edit-member" data-id="${escapeHtml(u.id)}">Edit Details</button>
+                      <button class="btn btn-outline btn-sm" data-action="admin-open-update-balance" data-id="${escapeHtml(u.id)}">Balance</button>
                       ${u.verificationStatus !== "VERIFIED" ? `
                         <button class="btn btn-ghost btn-sm" data-action="admin-approve-kyc" data-id="${escapeHtml(u.id)}" ${String(u.kycDocumentRef || "").trim().length < 4 ? "disabled title=\"No KYC doc submitted\"" : ""}>Approve KYC</button>
                         <button class="btn btn-danger btn-sm" data-action="admin-open-reject-kyc" data-id="${escapeHtml(u.id)}">Reject KYC</button>
@@ -643,7 +692,7 @@ export function renderAdminDashboardScreen({
         </div>
         <div class="grid-2">
           <div class="card" style="padding:10px 12px;">
-            <div class="text-xs text-sage">Pending / Verified</div>
+            <div class="text-xs text-sage">Submitted / Verified</div>
             <div class="fw-bold"><span class="text-neon">${metrics.pendingKycCount ?? 0}</span> / <span class="text-emerald">${metrics.verifiedUsers}</span></div>
           </div>
           <div class="card" style="padding:10px 12px;">
@@ -653,7 +702,7 @@ export function renderAdminDashboardScreen({
         </div>
         <input id="admin-kyc-search" class="input" value="${escapeHtml(kycSearch)}" placeholder="Search by member name, ID, phone, email, or KYC document ref..." />
         <div class="chips-scroll">
-          ${["ALL", "PENDING_REVIEW", "VERIFIED", "REJECTED", "UNVERIFIED"].map((st) => `
+          ${["ALL", "SUBMITTED", "VERIFIED", "REJECTED", "UNVERIFIED"].map((st) => `
             <button class="chip ${kycStatusFilter === st ? "active" : ""}" data-action="admin-kyc-status" data-status="${st}">${st}</button>
           `).join("")}
         </div>
@@ -662,8 +711,9 @@ export function renderAdminDashboardScreen({
             ? `<div class="card text-xs text-sage">No member verification records match this filter.</div>`
             : kycUsers.map((u) => {
               const hasDoc = String(u.kycDocumentRef || "").trim().length >= 4;
+              const needsReview = hasDoc && u.verificationStatus !== "VERIFIED";
               return `
-                <div class="card ${u.verificationStatus === "PENDING_REVIEW" ? "highlighted" : ""} col">
+                <div class="card ${needsReview ? "highlighted" : ""} col">
                   <div class="row-between" style="align-items:flex-start;">
                     <div style="min-width:0;flex:1;">
                       <div class="fw-bold text-sm">${escapeHtml(u.fullName)}</div>
@@ -675,12 +725,13 @@ export function renderAdminDashboardScreen({
                       ${u.kycReviewedAt ? `<div class="text-xs text-sage">Reviewed: ${escapeHtml(formatDateTime(u.kycReviewedAt))}${u.kycReviewedByName ? ` by ${escapeHtml(u.kycReviewedByName)}` : ""}</div>` : ""}
                       ${u.kycRejectionReason ? `<div class="text-xs text-coral">Rejection Reason: ${escapeHtml(u.kycRejectionReason)}</div>` : ""}
                     </div>
-                    ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : u.verificationStatus === "PENDING_REVIEW" ? "neon" : u.verificationStatus === "REJECTED" ? "coral" : "amber")}
+                    ${pillHtml(u.verificationStatus, u.verificationStatus === "VERIFIED" ? "emerald" : u.verificationStatus === "REJECTED" ? "coral" : "amber")}
                   </div>
                   <div class="row" style="flex-wrap:wrap;">
                     <button class="btn btn-ghost btn-sm" data-action="admin-open-member" data-id="${escapeHtml(u.id)}">Open Profile</button>
+                    <button class="btn btn-outline btn-sm" data-action="admin-open-edit-member" data-id="${escapeHtml(u.id)}">Edit</button>
                     ${u.verificationStatus !== "VERIFIED" ? `
-                      <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-approve-kyc" data-id="${escapeHtml(u.id)}" ${hasDoc ? "" : "disabled title=\"Waiting for member to submit document reference\""}>Approve KYC</button>
+                      <button class="btn btn-primary btn-sm" style="flex:1;" data-action="admin-approve-kyc" data-id="${escapeHtml(u.id)}" ${hasDoc ? "" : "disabled title=\"Use Edit to verify without document reference\""}>Approve KYC</button>
                       <button class="btn btn-danger btn-sm" data-action="admin-open-reject-kyc" data-id="${escapeHtml(u.id)}">Reject KYC</button>
                     ` : ""}
                   </div>
@@ -839,6 +890,26 @@ export function renderAdminDashboardScreen({
           </form>
         </div>
 
+        ${state.announcements.length > 0 ? `
+          <div class="fw-bold">Manage Announcements (${state.announcements.length})</div>
+          <div class="col">
+            ${state.announcements.map((a) => `
+              <div class="card row-between">
+                <div style="min-width:0;flex:1;">
+                  <div class="fw-bold text-sm">${escapeHtml(a.title)}</div>
+                  <div class="text-xs text-sage">${escapeHtml(a.body)}</div>
+                </div>
+                <button class="btn ${a.isActive ? "btn-outline" : "btn-ghost"} btn-sm"
+                  data-action="admin-toggle-announcement"
+                  data-id="${escapeHtml(a.id)}"
+                  data-active="${a.isActive ? "0" : "1"}">
+                  ${a.isActive ? "Pause" : "Activate"}
+                </button>
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
+
         <div class="fw-bold">Configure ${state.machines.length} Machine Packages</div>
         <div class="grid-auto">
           ${state.machines.map((m) => `
@@ -852,6 +923,14 @@ export function renderAdminDashboardScreen({
                   <input type="checkbox" name="isActive" ${m.isActive ? "checked" : ""} style="accent-color:#00FF7F;" />
                   Active
                 </label>
+              </div>
+              <div class="field">
+                <label>Package Name</label>
+                <input name="name" class="input" required minlength="3" value="${escapeHtml(m.name)}" />
+              </div>
+              <div class="field">
+                <label>Description</label>
+                <input name="description" class="input" required minlength="6" value="${escapeHtml(m.description)}" />
               </div>
               <div class="grid-2">
                 <div class="field">

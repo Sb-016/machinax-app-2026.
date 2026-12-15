@@ -2,7 +2,8 @@ import { getLastSupabaseError, getSupabaseClient, loadSupabaseConfig } from "./s
 import { initialMachines, initialPlatformConfig } from "./seed.js";
 import {
   isValidEmail,
-  normalizeKenyanPhone
+  normalizeKenyanPhone,
+  parseMpesaInput
 } from "./security.js";
 
 const ADMIN_ROLE_SET = new Set(["super_admin", "finance_admin", "operations_admin"]);
@@ -132,6 +133,7 @@ function mapDepositRow(row, userMap) {
     checkoutRequestId: row.checkout_request_id || "",
     merchantRequestId: row.merchant_request_id || "",
     mpesaReceiptNumber: row.mpesa_receipt_number || "",
+    mpesaSmsMessage: row.mpesa_sms_message || "",
     status: row.status,
     failureReason: row.failure_reason || "",
     adminNote: row.admin_note || "",
@@ -295,8 +297,12 @@ export class MachinaxSupabaseRepository {
     this.state = createEmptyState(false);
     this.listeners = new Set();
     this.authListeners = new Set();
+    this.liveListeners = new Set();
     this.client = null;
     this.authUnsubscribe = null;
+    this.realtimeChannel = null;
+    this.realtimeKey = "";
+    this.realtimeTimer = null;
     this.onPasswordRecoveryCallback = null;
     this.lastAuthError = "";
     this.lastAuthCallbackMeta = inspectAuthCallbackInUrl();
@@ -313,8 +319,17 @@ export class MachinaxSupabaseRepository {
     return () => this.authListeners.delete(fn);
   }
 
+  onLiveUpdate(fn) {
+    this.liveListeners.add(fn);
+    return () => this.liveListeners.delete(fn);
+  }
+
   notify() {
     for (const fn of this.listeners) fn(this.state);
+  }
+
+  notifyLive(payload) {
+    for (const fn of this.liveListeners) fn(payload);
   }
 
   notifyAuth(event) {
@@ -461,6 +476,7 @@ export class MachinaxSupabaseRepository {
       sessionUser = sessionRes?.data?.session?.user || null;
     }
     if (!sessionUser) {
+      this.stopRealtimeSync();
       this.state = next;
       this.notify();
       return this.state;
@@ -566,8 +582,115 @@ export class MachinaxSupabaseRepository {
     }
 
     if (seq !== this.refreshSeq) return this.state;
+
+    const prevUser = this.state.currentUser;
+    const prevDepositsById = new Map((this.state.deposits || []).map((d) => [d.id, d]));
+
     this.state = next;
+    this.startRealtimeSync(currentUser.id, isAdmin);
+
+    if (prevUser && prevUser.id === currentUser.id) {
+      for (const dep of next.deposits) {
+        if (dep.userId !== currentUser.id) continue;
+        const oldDep = prevDepositsById.get(dep.id);
+        const wasPending = oldDep && ["PENDING_CONFIRMATION", "STK_PUSH_SENT", "CALLBACK_RECEIVED", "PENDING"].includes(oldDep.status);
+        if (wasPending && (dep.status === "VERIFIED_CREDITED" || dep.status === "APPROVED")) {
+          this.notifyLive({
+            type: "DEPOSIT_APPROVED",
+            deposit: dep,
+            newBalanceKes: currentUser.availableBalanceKes
+          });
+        } else if (wasPending && (dep.status === "REJECTED" || dep.status === "FAILED")) {
+          this.notifyLive({
+            type: "DEPOSIT_FINALIZED_UNCREDITED",
+            deposit: dep
+          });
+        }
+      }
+      if (currentUser.availableBalanceKes > prevUser.availableBalanceKes && !isAdmin) {
+        const alreadyEmitted = next.deposits.some((dep) => {
+          const oldDep = prevDepositsById.get(dep.id);
+          return dep.userId === currentUser.id && oldDep && oldDep.status !== dep.status && (dep.status === "VERIFIED_CREDITED" || dep.status === "APPROVED");
+        });
+        if (!alreadyEmitted) {
+          this.notifyLive({
+            type: "BALANCE_UPDATED",
+            newBalanceKes: currentUser.availableBalanceKes
+          });
+        }
+      }
+    }
+
     this.notify();
+    return this.state;
+  }
+
+  scheduleRealtimeRefresh() {
+    if (this.realtimeTimer) clearTimeout(this.realtimeTimer);
+    this.realtimeTimer = setTimeout(() => {
+      this.realtimeTimer = null;
+      this.refresh().catch((err) => console.warn("Realtime refresh error:", err));
+    }, 150);
+  }
+
+  startRealtimeSync(userId, isAdmin) {
+    if (!this.client || typeof this.client.channel !== "function" || !userId) return;
+    const key = `${userId}:${isAdmin ? "admin" : "member"}`;
+    if (this.realtimeChannel && this.realtimeKey === key) return;
+
+    this.stopRealtimeSync();
+    this.realtimeKey = key;
+
+    const channel = this.client.channel(`machinax-live-${userId}`);
+    const onChange = () => this.scheduleRealtimeRefresh();
+
+    if (isAdmin) {
+      for (const table of ["deposits", "wallets", "transactions", "profiles", "withdrawals", "user_machines", "notifications", "support_tickets", "announcements", "machines", "platform_config"]) {
+        channel.on("postgres_changes", { event: "*", schema: "public", table }, onChange);
+      }
+    } else {
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "deposits", filter: `user_id=eq.${userId}` }, onChange);
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "wallets", filter: `user_id=eq.${userId}` }, onChange);
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "transactions", filter: `user_id=eq.${userId}` }, onChange);
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "notifications", filter: `user_id=eq.${userId}` }, onChange);
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "withdrawals", filter: `user_id=eq.${userId}` }, onChange);
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "user_machines", filter: `user_id=eq.${userId}` }, onChange);
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "profiles", filter: `id=eq.${userId}` }, onChange);
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "support_tickets", filter: `user_id=eq.${userId}` }, onChange);
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "announcements" }, onChange);
+    }
+
+    channel.subscribe();
+    this.realtimeChannel = channel;
+  }
+
+  stopRealtimeSync() {
+    if (this.realtimeTimer) {
+      clearTimeout(this.realtimeTimer);
+      this.realtimeTimer = null;
+    }
+    if (this.realtimeChannel && this.client && typeof this.client.removeChannel === "function") {
+      try {
+        this.client.removeChannel(this.realtimeChannel);
+      } catch {
+        // Ignore cleanup errors during teardown.
+      }
+    }
+    this.realtimeChannel = null;
+    this.realtimeKey = "";
+  }
+
+  async syncNow() {
+    if (!this.client) return this.state;
+    try {
+      const sessionRes = await this.client.auth.getSession();
+      const user = sessionRes?.data?.session?.user || null;
+      if (user) {
+        return await this.refresh(user);
+      }
+    } catch (err) {
+      console.warn("Live sync warning:", err);
+    }
     return this.state;
   }
 
@@ -808,12 +931,14 @@ export class MachinaxSupabaseRepository {
     const client = this.requireClient();
     const trimmed = String(docRef || "").trim();
     if (trimmed.length < 4) throw new Error("Enter a valid Kenyan National ID or Passport reference.");
+    const patch = {
+      kyc_document_ref: `KE-DOC-${trimmed.slice(0, 8)}`,
+      kyc_rejection_reason: "",
+      verification_status: "UNVERIFIED"
+    };
     const res = await client
       .from("profiles")
-      .update({
-        kyc_document_ref: `KE-DOC-${trimmed.slice(0, 8)}`,
-        verification_status: "PENDING_REVIEW"
-      })
+      .update(patch)
       .eq("id", userId);
     assertOk(res, "Failed to submit KYC reference.");
     await this.refresh();
@@ -826,25 +951,36 @@ export class MachinaxSupabaseRepository {
     await this.refresh();
   }
 
-  async submitManualDeposit({ amountKes, phone, mpesaCode }) {
+  async submitManualDeposit({ amountKes, phone, mpesaCode, smsMessage = "" }) {
     const client = await this.ensureClient();
-    const numericAmount = Number(amountKes);
-    if (!Number.isFinite(numericAmount) || numericAmount < 10) {
+    const parsed = parseMpesaInput(mpesaCode);
+    const effectiveAmount = Number(amountKes) >= 10 ? Number(amountKes) : Number(parsed.extractedAmountKes || 0);
+    if (!Number.isFinite(effectiveAmount) || effectiveAmount < 10) {
       throw new Error("Enter a valid deposit amount (minimum KSh 10).");
     }
     const normalizedPhone = normalizeKenyanPhone(phone);
     if (!normalizedPhone) {
       throw new Error("Enter a valid Kenyan M-Pesa phone number (07XX or +2547XX).");
     }
-    const cleanCode = String(mpesaCode || "").trim().replace(/\s+/g, "").toUpperCase();
+    const cleanCode = parsed.mpesaCode;
     if (!/^[A-Z0-9]{6,20}$/.test(cleanCode)) {
-      throw new Error("Paste a valid M-Pesa confirmation code (6–20 letters and numbers, e.g. UCK8912XYZ).");
+      throw new Error("Paste a valid M-Pesa confirmation code or full Safaricom M-Pesa SMS message (e.g. UCK8912XYZ Confirmed. Ksh500...).");
     }
-    const res = await client.rpc("submit_manual_deposit", {
-      p_amount: numericAmount,
+    const finalSms = String(smsMessage || parsed.rawMessage || "").trim().slice(0, 500);
+
+    let res = await client.rpc("submit_manual_deposit", {
+      p_amount: effectiveAmount,
       p_phone: normalizedPhone,
-      p_mpesa_code: cleanCode
+      p_mpesa_code: cleanCode,
+      p_sms_message: finalSms
     });
+    if (res?.error && /p_sms_message|schema cache|could not find the function/i.test(String(res.error.message || ""))) {
+      res = await client.rpc("submit_manual_deposit", {
+        p_amount: effectiveAmount,
+        p_phone: normalizedPhone,
+        p_mpesa_code: cleanCode
+      });
+    }
     assertOk(res, "Unable to submit M-Pesa deposit code.");
     await this.refresh();
     return cleanCode;
@@ -1011,21 +1147,28 @@ export class MachinaxSupabaseRepository {
     return msg || "Verified distribution cycle completed.";
   }
 
-  async updateMachinePackage(machineId, { priceKes, durationDays, estimatedPayoutKes, availableUnits, isActive }) {
+  async updateMachinePackage(machineId, { name, description, priceKes, durationDays, estimatedPayoutKes, availableUnits, isActive }) {
     const client = this.requireClient();
     if (priceKes < 100 || durationDays < 1 || durationDays > 60 || estimatedPayoutKes < priceKes || availableUnits < 0) {
       throw new Error("Invalid machine price, duration, or units.");
     }
+    const patch = {
+      purchase_price_kes: priceKes,
+      duration_days: durationDays,
+      estimated_total_payout_kes: estimatedPayoutKes,
+      projected_daily_distribution_kes: Number((estimatedPayoutKes / durationDays).toFixed(2)),
+      available_units: availableUnits,
+      is_active: isActive
+    };
+    if (typeof name === "string" && name.trim().length >= 3) {
+      patch.name = name.trim();
+    }
+    if (typeof description === "string" && description.trim().length >= 6) {
+      patch.description = description.trim();
+    }
     const res = await client
       .from("machines")
-      .update({
-        purchase_price_kes: priceKes,
-        duration_days: durationDays,
-        estimated_total_payout_kes: estimatedPayoutKes,
-        projected_daily_distribution_kes: Number((estimatedPayoutKes / durationDays).toFixed(2)),
-        available_units: availableUnits,
-        is_active: isActive
-      })
+      .update(patch)
       .eq("id", machineId);
     assertOk(res, "Unable to update machine package.");
     await this.refresh();
@@ -1104,6 +1247,47 @@ export class MachinaxSupabaseRepository {
     return res?.data || normDecision;
   }
 
+  async adminUpdateMemberProfile({
+    targetUserId,
+    fullName,
+    phoneNumber = "",
+    mpesaNumber = "",
+    verificationStatus = "UNVERIFIED",
+    kycDocumentRef = "",
+    isSuspended = false,
+    suspensionReason = "",
+    role = null
+  }) {
+    const client = await this.ensureClient();
+    const cleanName = String(fullName || "").trim();
+    if (cleanName.length < 3) {
+      throw new Error("Full name must be at least 3 characters.");
+    }
+    const rawPhone = String(phoneNumber || "").trim();
+    const normPhone = rawPhone ? (normalizeKenyanPhone(rawPhone) || rawPhone) : "";
+    const rawMpesa = String(mpesaNumber || "").trim();
+    const normMpesa = rawMpesa ? (normalizeKenyanPhone(rawMpesa) || rawMpesa) : "";
+    const normStatus = String(verificationStatus || "UNVERIFIED").trim().toUpperCase();
+    if (!["UNVERIFIED", "VERIFIED", "REJECTED"].includes(normStatus)) {
+      throw new Error("Verification status must be UNVERIFIED, VERIFIED, or REJECTED.");
+    }
+
+    const res = await client.rpc("admin_update_member_profile", {
+      p_target_user_id: targetUserId,
+      p_full_name: cleanName,
+      p_phone_number: normPhone,
+      p_mpesa_number: normMpesa,
+      p_verification_status: normStatus,
+      p_kyc_document_ref: String(kycDocumentRef || "").trim(),
+      p_is_suspended: Boolean(isSuspended),
+      p_suspension_reason: isSuspended ? String(suspensionReason || "Compliance hold").trim() : "",
+      p_role: role ? String(role).trim().toLowerCase() : null
+    });
+    assertOk(res, "Unable to update member profile.");
+    await this.refresh();
+    return targetUserId;
+  }
+
   async adminVerifyUser(userId) {
     return this.adminReviewKyc(userId, "VERIFIED");
   }
@@ -1116,6 +1300,16 @@ export class MachinaxSupabaseRepository {
       created_by_name: admin.fullName
     });
     assertOk(res, "Unable to publish announcement.");
+    await this.refresh();
+  }
+
+  async toggleAnnouncementActive(announcementId, isActive) {
+    const client = this.requireClient();
+    const res = await client
+      .from("announcements")
+      .update({ is_active: Boolean(isActive) })
+      .eq("id", announcementId);
+    assertOk(res, "Unable to update announcement status.");
     await this.refresh();
   }
 
@@ -1167,7 +1361,7 @@ export class MachinaxSupabaseRepository {
       activeMembersCount: activeMembers.length,
       suspendedMembersCount: users.length - activeMembers.length,
       verifiedUsers: users.filter((u) => u.verificationStatus === "VERIFIED").length,
-      pendingKycCount: users.filter((u) => u.verificationStatus === "PENDING_REVIEW").length,
+      pendingKycCount: users.filter((u) => u.verificationStatus !== "VERIFIED" && String(u.kycDocumentRef || "").trim().length >= 4).length,
       rejectedKycCount: users.filter((u) => u.verificationStatus === "REJECTED").length,
       unverifiedKycCount: users.filter((u) => u.verificationStatus === "UNVERIFIED").length,
       machineBuyers: buyers,

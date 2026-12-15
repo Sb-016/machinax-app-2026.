@@ -1,11 +1,12 @@
 import { repository, resolvePostAuthRoute } from "./repository.js";
-import { MPESA_DEPOSIT_PHONE } from "./seed.js";
+import { ADMIN_ROLES, MPESA_DEPOSIT_PHONE } from "./seed.js";
 import {
   calculateEarningsBreakdown,
   escapeHtml,
   formatKes,
   formatKesCompact,
-  generateId
+  generateId,
+  parseMpesaInput
 } from "./security.js";
 import { capitalBarHtml, kvRowHtml } from "./illustrations.js";
 import {
@@ -72,7 +73,7 @@ const ui = {
   withdrawIdempotencyKey: generateId("IDEMP"),
   deferredInstallPrompt: null,
   isStandalone: window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true,
-  modal: null // { type: "install-guide" | "reject-wd" | "paid-wd" | "approve-dep" | "reject-dep" | "fail-dep" | "update-balance" | "reject-kyc", id?: string }
+  modal: null // { type: "install-guide" | "reject-wd" | "paid-wd" | "approve-dep" | "reject-dep" | "fail-dep" | "update-balance" | "reject-kyc" | "edit-member", id?: string }
 };
 
 function showToast(message) {
@@ -232,6 +233,12 @@ function renderModalHtml() {
             ${kvRowHtml("M-Pesa Code", dep.mpesaReceiptNumber || dep.checkoutRequestId || "N/A", "text-neon")}
             ${kvRowHtml("Submitted Amount", formatKes(dep.amountKes), "text-neon")}
           </div>
+          ${dep.mpesaSmsMessage ? `
+            <div class="card text-xs" style="background:var(--bg-forest-deep);padding:10px;border-color:rgba(0,255,127,0.3);word-break:break-word;">
+              <span class="mono text-neon fw-bold">Submitted M-Pesa SMS:</span><br/>
+              ${escapeHtml(dep.mpesaSmsMessage)}
+            </div>
+          ` : ""}
           ${duplicateApproved ? `
             <div class="demo-banner">
               <span class="text-coral fw-bold">DUPLICATE</span>
@@ -350,6 +357,73 @@ function renderModalHtml() {
               <input id="kyc-reject-reason" name="reason" class="input" required minlength="4" placeholder="e.g. National ID number does not match profile" />
             </div>
             <button type="submit" class="btn btn-danger btn-full">Confirm KYC Rejection</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+  if (ui.modal.type === "edit-member") {
+    const member = repository.state.users.find((u) => u.id === ui.modal.id);
+    if (!member) return "";
+    const currentAdmin = repository.getCurrentAdmin();
+    return `
+      <div class="modal-backdrop" data-action="close-modal">
+        <div class="modal-card col">
+          <div class="row-between">
+            <div class="display-title">Edit Member Details</div>
+            <button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button>
+          </div>
+          <div class="text-xs text-sage">
+            <strong>${escapeHtml(member.memberId)}</strong> • ${escapeHtml(member.email)}
+          </div>
+          <form id="form-admin-edit-member" data-id="${escapeHtml(member.id)}" class="col">
+            <div class="field">
+              <label for="edit-member-name">Full Name</label>
+              <input id="edit-member-name" name="fullName" class="input" required minlength="3" value="${escapeHtml(member.fullName)}" />
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="edit-member-phone">Phone Number</label>
+                <input id="edit-member-phone" name="phoneNumber" class="input" value="${escapeHtml(member.phoneNumber || "")}" placeholder="+2547..." />
+              </div>
+              <div class="field">
+                <label for="edit-member-mpesa">M-Pesa Number</label>
+                <input id="edit-member-mpesa" name="mpesaNumber" class="input" value="${escapeHtml(member.mpesaNumber || "")}" placeholder="+2547..." />
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="edit-member-status">KYC Status</label>
+                <select id="edit-member-status" name="verificationStatus" class="select">
+                  ${["UNVERIFIED", "VERIFIED", "REJECTED"].map((st) => `
+                    <option value="${st}" ${member.verificationStatus === st ? "selected" : ""}>${st}</option>
+                  `).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label for="edit-member-kyc">KYC Document Ref</label>
+                <input id="edit-member-kyc" name="kycDocumentRef" class="input mono" value="${escapeHtml(member.kycDocumentRef || "")}" placeholder="KE-DOC-..." />
+              </div>
+            </div>
+            ${currentAdmin?.role === "super_admin" ? `
+              <div class="field">
+                <label for="edit-member-role">Account Role</label>
+                <select id="edit-member-role" name="role" class="select">
+                  ${ADMIN_ROLES.map((r) => `
+                    <option value="${escapeHtml(r.id)}" ${member.role === r.id ? "selected" : ""}>${escapeHtml(r.label)}</option>
+                  `).join("")}
+                </select>
+              </div>
+            ` : ""}
+            <label class="row text-xs" style="gap:8px;cursor:pointer;">
+              <input type="checkbox" name="isSuspended" ${member.isSuspended ? "checked" : ""} style="accent-color:#FF5252;" />
+              <span>Suspend Member Account</span>
+            </label>
+            <div class="field">
+              <label for="edit-member-suspend-reason">Suspension Reason (if suspended)</label>
+              <input id="edit-member-suspend-reason" name="suspensionReason" class="input" value="${escapeHtml(member.suspensionReason || "")}" placeholder="Optional compliance note" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Save Member Changes</button>
           </form>
         </div>
       </div>
@@ -479,6 +553,7 @@ function renderApp() {
   }
 
   const showPrimaryNav = Boolean(user) && !ui.recoveryMode && PRIMARY_ROUTES.has(activeRoute);
+  const showQuickAdminBar = Boolean(admin) && !ui.recoveryMode && activeRoute !== "admin" && activeRoute !== "home";
 
   root.innerHTML = `
     <div class="app-layout">
@@ -498,6 +573,12 @@ function renderApp() {
           </div>
         </aside>` : ""}
       <main class="main-viewport ${showPrimaryNav ? "" : "no-nav"}">
+        ${showQuickAdminBar ? `
+          <div style="background:rgba(0,255,127,0.1);border-bottom:1px solid rgba(0,255,127,0.28);padding:8px 16px;" class="row-between">
+            <span class="mono text-xs text-neon fw-bold">ADMIN FULL ACCESS ACTIVE</span>
+            <button class="btn btn-primary btn-sm" data-action="nav" data-route="admin">Return to Admin Portal</button>
+          </div>
+        ` : ""}
         ${contentHtml}
       </main>
     </div>
@@ -709,6 +790,10 @@ function attachGlobalEvents() {
           ui.adminTxMaxAmount = "";
           renderApp();
           break;
+        case "sync-now":
+          await repository.syncNow();
+          showToast("Synced latest status.");
+          break;
         case "admin-run-distribution": {
           const msg = await repository.runVerifiedDistributionCycle();
           showToast(msg);
@@ -730,6 +815,16 @@ function attachGlobalEvents() {
           ui.modal = { type: "update-balance", id: target.dataset.id };
           renderApp();
           break;
+        case "admin-open-edit-member":
+          ui.modal = { type: "edit-member", id: target.dataset.id };
+          renderApp();
+          break;
+        case "admin-toggle-announcement": {
+          const makeActive = target.dataset.active === "1";
+          await repository.toggleAnnouncementActive(target.dataset.id, makeActive);
+          showToast(makeActive ? "Announcement activated." : "Announcement paused.");
+          break;
+        }
         case "admin-approve-wd":
           await repository.approveWithdrawal(target.dataset.id);
           showToast("Withdrawal approved for M-Pesa payout queue.");
@@ -853,13 +948,15 @@ function attachGlobalEvents() {
         showToast("Machine contract activated!");
         renderApp();
       } else if (form.id === "form-manual-deposit") {
+        const rawInput = data.get("mpesaCode");
         const code = await repository.submitManualDeposit({
           amountKes: data.get("amount"),
           phone: data.get("phone"),
-          mpesaCode: data.get("mpesaCode")
+          mpesaCode: rawInput,
+          smsMessage: rawInput
         });
         form.reset();
-        showToast(`M-Pesa code ${code} submitted! Waiting for admin confirmation.`);
+        showToast(`M-Pesa code ${code} submitted! Wallet updates live on admin approval.`);
       } else if (form.id === "form-withdraw") {
         await repository.requestWithdrawal(
           data.get("amount"),
@@ -914,6 +1011,8 @@ function attachGlobalEvents() {
         showToast("Announcement published.");
       } else if (form.dataset.form === "admin-machine") {
         await repository.updateMachinePackage(form.dataset.id, {
+          name: data.get("name"),
+          description: data.get("description"),
           priceKes: Number(data.get("priceKes")),
           durationDays: Number(data.get("durationDays")),
           estimatedPayoutKes: Number(data.get("estimatedPayoutKes")),
@@ -975,6 +1074,21 @@ function attachGlobalEvents() {
         ui.modal = null;
         showToast("Member KYC rejected and logged in audit history.");
         renderApp();
+      } else if (form.id === "form-admin-edit-member") {
+        await repository.adminUpdateMemberProfile({
+          targetUserId: form.dataset.id,
+          fullName: data.get("fullName"),
+          phoneNumber: data.get("phoneNumber"),
+          mpesaNumber: data.get("mpesaNumber"),
+          verificationStatus: data.get("verificationStatus"),
+          kycDocumentRef: data.get("kycDocumentRef"),
+          isSuspended: data.get("isSuspended") === "on",
+          suspensionReason: data.get("suspensionReason"),
+          role: data.get("role") || null
+        });
+        ui.modal = null;
+        showToast("Member details updated.");
+        renderApp();
       }
     } catch (err) {
       showToast(err?.message || "Operation failed.");
@@ -1003,7 +1117,30 @@ function attachGlobalEvents() {
 
   document.addEventListener("input", (event) => {
     const el = event.target;
+    if (el instanceof HTMLTextAreaElement && el.id === "dep-code") {
+      const parsed = parseMpesaInput(el.value);
+      const preview = document.getElementById("dep-sms-preview");
+      if (preview) {
+        if (parsed.mpesaCode && parsed.extractedAmountKes >= 10) {
+          preview.innerHTML = `Detected Code: <strong class="mono text-neon">${escapeHtml(parsed.mpesaCode)}</strong> • Amount: <strong class="mono text-neon">${escapeHtml(formatKes(parsed.extractedAmountKes))}</strong>`;
+        } else if (parsed.mpesaCode) {
+          preview.innerHTML = `Detected M-Pesa Code: <strong class="mono text-neon">${escapeHtml(parsed.mpesaCode)}</strong>`;
+        } else {
+          preview.textContent = "Paste your Safaricom SMS to auto-detect code and amount.";
+        }
+      }
+      const amountInput = document.getElementById("dep-amount");
+      if (amountInput instanceof HTMLInputElement && parsed.extractedAmountKes >= 10 && (!amountInput.value || amountInput.dataset.autoFilled === "1")) {
+        amountInput.value = String(parsed.extractedAmountKes);
+        amountInput.dataset.autoFilled = "1";
+      }
+      return;
+    }
     if (!(el instanceof HTMLInputElement)) return;
+    if (el.id === "dep-amount") {
+      delete el.dataset.autoFilled;
+      return;
+    }
     if (el.id === "market-search") {
       ui.marketSearch = el.value;
       rerenderKeepFocus("market-search", el.selectionStart);
@@ -1123,13 +1260,65 @@ function cleanAuthCallbackUrl(targetRoute) {
   window.history.replaceState({ route: targetRoute }, "", cleanUrl);
 }
 
+let pendingBackgroundRender = false;
+
+const LIVE_SEARCH_IDS = new Set([
+  "market-search",
+  "admin-user-search",
+  "admin-kyc-search",
+  "admin-deposit-search",
+  "admin-tx-search",
+  "admin-tx-min-amount",
+  "admin-tx-max-amount",
+  "admin-tx-member",
+  "admin-tx-status",
+  "admin-tx-date-from",
+  "admin-tx-date-to",
+  "calc-days"
+]);
+
+function isEditingNonSearchForm() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement)) {
+    return false;
+  }
+  if (active.id && LIVE_SEARCH_IDS.has(active.id)) return false;
+  return Boolean(active.closest("form, .modal-card"));
+}
+
 async function bootstrap() {
   attachGlobalEvents();
+  document.addEventListener("focusout", () => {
+    setTimeout(() => {
+      if (pendingBackgroundRender && !isEditingNonSearchForm()) {
+        pendingBackgroundRender = false;
+        renderApp();
+      }
+    }, 80);
+  });
+
   repository.onPasswordRecovery(() => {
     ui.recoveryMode = true;
     renderApp();
   });
-  repository.subscribe(() => renderApp());
+  repository.subscribe(() => {
+    if (isEditingNonSearchForm()) {
+      pendingBackgroundRender = true;
+      return;
+    }
+    pendingBackgroundRender = false;
+    renderApp();
+  });
+  repository.onLiveUpdate((payload) => {
+    if (!payload) return;
+    if (payload.type === "DEPOSIT_APPROVED") {
+      showToast(`M-Pesa code ${payload.deposit?.mpesaReceiptNumber || ""} approved! Balance updated to ${formatKes(payload.newBalanceKes)}.`);
+    } else if (payload.type === "DEPOSIT_FINALIZED_UNCREDITED") {
+      showToast(`Deposit ${payload.deposit?.mpesaReceiptNumber || ""} marked ${payload.deposit?.status || "updated"}.`);
+    } else if (payload.type === "BALANCE_UPDATED") {
+      showToast(`Wallet balance updated to ${formatKes(payload.newBalanceKes)}.`);
+    }
+  });
   repository.onAuthChange(({ event, user, admin, callbackMeta, authError }) => {
     if (event === "SIGNED_IN" || event === "INITIAL_SESSION" || event === "USER_UPDATED") {
       const nextRoute = resolvePostAuthRoute({
@@ -1207,6 +1396,23 @@ async function bootstrap() {
     const regRef = document.getElementById("reg-ref");
     if (regRef) regRef.value = refParam;
   }
+
+  window.addEventListener("focus", () => {
+    if (repository.getCurrentUser()) {
+      repository.syncNow();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && repository.getCurrentUser()) {
+      repository.syncNow();
+    }
+  });
+  setInterval(() => {
+    if (!document.hidden && repository.getCurrentUser()) {
+      repository.syncNow();
+    }
+  }, 12000);
+
   registerServiceWorker();
 }
 

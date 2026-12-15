@@ -1,4 +1,4 @@
-const CACHE_VERSION = "machinax-pwa-v10";
+const CACHE_VERSION = "machinax-pwa-v11";
 const CORE_ASSETS = [
   "./",
   "./index.html",

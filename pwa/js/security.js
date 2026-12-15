@@ -142,3 +142,58 @@ export function calculateEarningsBreakdown(purchasePriceKes, estimatedTotalPayou
     capitalPortionRatio
   };
 }
+
+export function parseMpesaInput(rawInput) {
+  const raw = String(rawInput || "").trim();
+  if (!raw) {
+    return { mpesaCode: "", extractedAmountKes: null, rawMessage: "" };
+  }
+
+  let amountKes = null;
+  const sentAmtMatch =
+    raw.match(/\bKsh\.?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:sent|paid|transferred|received)/i) ||
+    raw.match(/\bKsh\.?\s*([\d,]+(?:\.\d{1,2})?)/i);
+  if (sentAmtMatch) {
+    const parsedNum = Number(String(sentAmtMatch[1]).replace(/,/g, ""));
+    if (Number.isFinite(parsedNum) && parsedNum > 0) {
+      amountKes = parsedNum;
+    }
+  }
+
+  const compactSingle = raw.replace(/\s+/g, "").toUpperCase();
+  if (/^[A-Z0-9]{6,20}$/.test(compactSingle) && !/^(CONFIRMED|MPESA|SAFARICOM)$/.test(compactSingle)) {
+    return {
+      mpesaCode: compactSingle,
+      extractedAmountKes: amountKes,
+      rawMessage: ""
+    };
+  }
+
+  let extractedCode = "";
+  const confirmedMatch = raw.match(/\b([A-Z0-9]{7,14})\s+Confirmed\b/i);
+  if (confirmedMatch) {
+    extractedCode = confirmedMatch[1].toUpperCase();
+  }
+
+  if (!extractedCode) {
+    const labeledMatch = raw.match(/\b(?:code|ref(?:erence)?|transaction\s*(?:id|code|no\.?)?)\s*(?:is|:|#)?\s*([A-Z0-9]{6,20})\b/i);
+    if (labeledMatch && !/^(CONFIRMED|IS|FOR|SENT)$/i.test(labeledMatch[1])) {
+      extractedCode = labeledMatch[1].toUpperCase();
+    }
+  }
+
+  if (!extractedCode) {
+    const tokens = raw.split(/[^A-Za-z0-9]+/).filter(Boolean);
+    const mixedToken = tokens.find((tok) => /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]{7,14}$/.test(tok));
+    if (mixedToken) {
+      extractedCode = mixedToken.toUpperCase();
+    }
+  }
+
+  return {
+    mpesaCode: extractedCode,
+    extractedAmountKes: amountKes,
+    rawMessage: raw.slice(0, 500)
+  };
+}
+

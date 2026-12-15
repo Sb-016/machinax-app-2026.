@@ -205,12 +205,21 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
 
   return `
     <div class="page-container">
+      ${isAdmin ? `
+        <div class="card highlighted row-between" style="padding:10px 14px;">
+          <div>
+            <div class="text-xs mono text-neon fw-bold">ADMIN FULL ACCESS ACTIVE</div>
+            <div class="text-xs text-sage">Monitoring full app • Session stays signed in</div>
+          </div>
+          <button class="btn btn-primary btn-sm" data-action="nav" data-route="admin">Admin Portal →</button>
+        </div>` : ""}
+
       <div class="row-between">
         <div>
           <h1 class="display-title">Jambo, ${escapeHtml(user.fullName.split(" ")[0])}</h1>
           <div class="row" style="margin-top:4px;">
             <span class="mono text-xs text-neon">${escapeHtml(user.memberId)}</span>
-            ${pillHtml(user.verificationStatus, user.verificationStatus === "VERIFIED" ? "emerald" : "amber")}
+            ${pillHtml(user.verificationStatus, user.verificationStatus === "VERIFIED" ? "emerald" : user.verificationStatus === "REJECTED" ? "coral" : "amber")}
           </div>
         </div>
         <div class="row">
@@ -269,10 +278,10 @@ export function renderHomeScreen({ state, user, canInstall, isStandalone }) {
         </div>
       </div>
 
-      ${user.verificationStatus !== "VERIFIED" ? `
+      ${user.verificationStatus === "REJECTED" ? `
         <div class="card highlighted clickable" data-action="nav" data-route="verification">
-          <div class="fw-bold text-amber">${user.verificationStatus === "PENDING_REVIEW" ? "KYC Verification Pending Review" : "Complete Account Verification"}</div>
-          <div class="text-xs text-sage" style="margin-top:4px;">Submit your Kenyan National ID or Passport reference for compliance review.</div>
+          <div class="fw-bold text-coral">KYC Document Needs Update</div>
+          <div class="text-xs text-sage" style="margin-top:4px;">Tap to submit an updated National ID or Passport reference.</div>
         </div>` : ""}
 
       ${activeAnns.length > 0 ? `

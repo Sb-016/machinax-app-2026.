@@ -24,7 +24,6 @@ function statusTone(status) {
       return "emerald";
     case "CALLBACK_RECEIVED":
     case "APPROVED":
-    case "PENDING_REVIEW":
       return "neon";
     case "PENDING_CONFIRMATION":
     case "STK_PUSH_SENT":
@@ -40,7 +39,7 @@ function statusTone(status) {
 
 function depositStatusLabel(status) {
   if (status === "PENDING_CONFIRMATION" || status === "STK_PUSH_SENT") return "WAITING CONFIRMATION";
-  if (status === "VERIFIED_CREDITED") return "APPROVED & CREDITED";
+  if (status === "VERIFIED_CREDITED" || status === "APPROVED") return "APPROVED & CREDITED";
   if (status === "REJECTED") return "REJECTED";
   return status;
 }
@@ -96,7 +95,10 @@ export function renderWalletScreen({ state, user }) {
 
       <div class="row-between">
         <div class="fw-bold">M-Pesa Deposits</div>
-        <button class="btn btn-ghost btn-sm" data-action="nav" data-route="deposit">Details</button>
+        <div class="row">
+          ${pillHtml("LIVE SYNC", "neon")}
+          <button class="btn btn-ghost btn-sm" data-action="nav" data-route="deposit">Details</button>
+        </div>
       </div>
 
       <div class="col">
@@ -105,9 +107,10 @@ export function renderWalletScreen({ state, user }) {
           : deposits.slice(0, 6).map((d) => `
             <div class="card col">
               <div class="row-between">
-                <div>
+                <div style="min-width:0;flex:1;">
                   <div class="fw-bold text-sm">${escapeHtml(formatKes(d.amountKes))} • ${escapeHtml(maskPhone(d.mpesaPhone))}</div>
                   ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">M-Pesa Code: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
+                  ${d.mpesaSmsMessage ? `<div class="text-xs text-sage" style="margin-top:3px;word-break:break-word;">SMS: ${escapeHtml(d.mpesaSmsMessage)}</div>` : ""}
                   <div class="text-xs text-sage">${escapeHtml(formatDateTime(d.createdAt))}</div>
                   ${d.failureReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(d.failureReason)}</div>` : ""}
                 </div>
@@ -163,16 +166,17 @@ export function renderDepositScreen({ state, user }) {
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">M-Pesa Send Money Deposit</div>
-          <div class="topbar-sub">Send to ${MPESA_DEPOSIT_PHONE} &amp; Paste M-Pesa Code</div>
+          <div class="topbar-sub">Send to ${MPESA_DEPOSIT_PHONE} &amp; Paste M-Pesa SMS / Code</div>
         </div>
       </div>
+      ${pillHtml("LIVE SYNC", "neon")}
     </div>
     <div class="page-container">
       <div class="hero-card">
         <div class="hero-card-bg col">
           <div class="row-between">
             <span class="mono text-xs text-sage">M-PESA SEND MONEY NUMBER</span>
-            ${pillHtml("MANUAL APPROVAL", "neon")}
+            ${pillHtml("INSTANT UPDATE", "emerald")}
           </div>
           <div class="row-between" style="align-items:center;margin-top:4px;">
             <div class="display-amount mono text-neon">${MPESA_DEPOSIT_PHONE}</div>
@@ -181,24 +185,32 @@ export function renderDepositScreen({ state, user }) {
           <div class="text-xs text-sage" style="line-height:1.55;">
             <strong>Step 1:</strong> Open M-Pesa → <strong>Send Money</strong> → enter <strong>${MPESA_DEPOSIT_PHONE}</strong>.<br/>
             <strong>Step 2:</strong> Send your deposit amount in KSh.<br/>
-            <strong>Step 3:</strong> Copy the <strong>M-Pesa confirmation code</strong> from your SMS (e.g. <span class="mono">UCK8912XYZ</span>) and paste it below.<br/>
-            <strong>Step 4:</strong> Wait for admin confirmation — after approval, your account balance is updated manually.
+            <strong>Step 3:</strong> Copy and paste your <strong>full M-Pesa SMS message</strong> or confirmation code (e.g. <span class="mono">UCK8912XYZ</span>) below.<br/>
+            <strong>Step 4:</strong> Your wallet reads admin approval and updates immediately in real time.
           </div>
         </div>
       </div>
 
       ${pendingCount > 0 ? `
         <div class="card highlighted col">
-          <div class="fw-bold text-amber">${pendingCount} Deposit${pendingCount > 1 ? "s" : ""} Waiting for Admin Confirmation</div>
+          <div class="row-between">
+            <div class="fw-bold text-amber">${pendingCount} Deposit${pendingCount > 1 ? "s" : ""} Waiting for Admin Confirmation</div>
+            <button type="button" class="btn btn-outline btn-sm" data-action="sync-now">Check Status</button>
+          </div>
           <div class="text-xs text-sage">
-            Your submitted M-Pesa code is in the admin verification queue. Once confirmed, your wallet balance updates automatically and appears in your ledger.
+            Your submitted M-Pesa message is in the admin verification queue. As soon as admin approves it, your balance updates automatically on this screen without reloading.
           </div>
         </div>
       ` : ""}
 
       <div class="card col">
-        <div class="fw-bold">Paste Your M-Pesa Confirmation Code</div>
+        <div class="fw-bold">Paste M-Pesa SMS Message or Code</div>
         <form id="form-manual-deposit" class="col">
+          <div class="field">
+            <label for="dep-code">M-Pesa SMS Message or Confirmation Code</label>
+            <textarea id="dep-code" name="mpesaCode" rows="3" class="textarea mono" required placeholder="Paste full M-Pesa message (e.g. UCK8912XYZ Confirmed. Ksh500.00 sent to 0748185616...) OR just code e.g. UCK8912XYZ"></textarea>
+            <div id="dep-sms-preview" class="text-xs text-sage">Paste your Safaricom SMS to auto-detect code and amount.</div>
+          </div>
           <div class="field">
             <label for="dep-amount">Amount Sent (KSh)</label>
             <input id="dep-amount" name="amount" type="number" min="10" step="1" class="input" required placeholder="e.g. 500" />
@@ -207,24 +219,24 @@ export function renderDepositScreen({ state, user }) {
             <label for="dep-phone">Your M-Pesa Phone Number</label>
             <input id="dep-phone" name="phone" class="input" required value="${escapeHtml(user.mpesaNumber || user.phoneNumber || "")}" placeholder="07XX XXX XXX" />
           </div>
-          <div class="field">
-            <label for="dep-code">M-Pesa Confirmation Code</label>
-            <input id="dep-code" name="mpesaCode" class="input mono" required minlength="6" maxlength="20" style="text-transform:uppercase;" placeholder="Paste code e.g. UCK8912XYZ" />
-          </div>
-          <button type="submit" class="btn btn-primary btn-full">Submit M-Pesa Code for Confirmation</button>
+          <button type="submit" class="btn btn-primary btn-full">Submit M-Pesa Message for Confirmation</button>
         </form>
       </div>
 
-      <div class="fw-bold">Your Deposit Submissions</div>
+      <div class="row-between">
+        <div class="fw-bold">Your Deposit Submissions</div>
+        <div class="text-xs mono text-neon">Wallet: ${escapeHtml(formatKes(user.availableBalanceKes))}</div>
+      </div>
       <div class="col">
         ${deposits.length === 0
           ? `<div class="card text-xs text-sage">No deposit submissions recorded yet.</div>`
           : deposits.map((d) => `
             <div class="card col">
               <div class="row-between">
-                <div>
+                <div style="min-width:0;flex:1;">
                   <div class="fw-bold">${escapeHtml(formatKes(d.amountKes))}</div>
                   ${d.mpesaReceiptNumber ? `<div class="text-xs mono text-neon">M-Pesa Code: ${escapeHtml(d.mpesaReceiptNumber)}</div>` : ""}
+                  ${d.mpesaSmsMessage ? `<div class="text-xs text-sage" style="margin-top:3px;word-break:break-word;">SMS: ${escapeHtml(d.mpesaSmsMessage)}</div>` : ""}
                   <div class="text-xs text-sage">From ${escapeHtml(maskPhone(d.mpesaPhone))} • ${escapeHtml(formatDateTime(d.createdAt))}</div>
                   ${d.adminNote ? `<div class="text-xs text-emerald">Admin Note: ${escapeHtml(d.adminNote)}</div>` : ""}
                   ${d.failureReason ? `<div class="text-xs text-coral">Rejected: ${escapeHtml(d.failureReason)}</div>` : ""}
@@ -349,7 +361,7 @@ export function renderProfileScreen({ state, user, isStandalone, canInstall }) {
               <div class="display-title">${escapeHtml(user.fullName)}</div>
               <div class="mono text-xs text-neon">${escapeHtml(user.memberId)}</div>
             </div>
-            ${pillHtml(user.verificationStatus, user.verificationStatus === "VERIFIED" ? "emerald" : user.verificationStatus === "PENDING_REVIEW" ? "neon" : "amber")}
+            ${pillHtml(user.verificationStatus, statusTone(user.verificationStatus))}
           </div>
           ${kvRowHtml("Email", user.email)}
           ${kvRowHtml("Account Role", user.role.toUpperCase())}
@@ -570,7 +582,6 @@ export function renderSupportScreen({ state, user }) {
 
 export function renderVerificationScreen({ user }) {
   const isVerified = user.verificationStatus === "VERIFIED";
-  const isPending = user.verificationStatus === "PENDING_REVIEW";
   const isRejected = user.verificationStatus === "REJECTED";
   return `
     <div class="topbar">
@@ -578,7 +589,7 @@ export function renderVerificationScreen({ user }) {
         <button class="icon-btn" data-action="back" aria-label="Back">←</button>
         <div>
           <div class="topbar-title">Account Verification</div>
-          <div class="topbar-sub">Identity Reference &amp; Compliance Review</div>
+          <div class="topbar-sub">Identity Reference &amp; Compliance</div>
         </div>
       </div>
     </div>
@@ -598,10 +609,6 @@ export function renderVerificationScreen({ user }) {
         <div class="card text-sm text-emerald">
           Your member identity is verified by compliance.
         </div>
-      ` : isPending ? `
-        <div class="card text-sm text-neon">
-          Your identity reference (${escapeHtml(user.kycDocumentRef)}) is queued for Admin compliance review.
-        </div>
       ` : `
         ${isRejected ? `
           <div class="card text-xs text-coral">
@@ -609,16 +616,16 @@ export function renderVerificationScreen({ user }) {
           </div>
         ` : ""}
         <div class="card col">
-          <div class="fw-bold">${isRejected ? "Resubmit Identity Reference for Review" : "Submit Identity Reference for Review"}</div>
+          <div class="fw-bold">${isRejected ? "Resubmit Identity Reference" : user.kycDocumentRef ? "Update Identity Reference" : "Submit Identity Reference"}</div>
           <div class="text-xs text-sage">
-            Accounts can only be marked VERIFIED by an authorized Compliance Admin in PostgreSQL.
+            Accounts are marked VERIFIED directly by an authorized Compliance Admin.
           </div>
           <form id="form-verify-kyc" class="col">
             <div class="field">
               <label for="kyc-ref">Kenyan National ID or Passport Reference</label>
-              <input id="kyc-ref" name="docRef" class="input" required minlength="4" placeholder="e.g. 34567890" />
+              <input id="kyc-ref" name="docRef" class="input" required minlength="4" value="${escapeHtml(String(user.kycDocumentRef || "").replace(/^KE-DOC-/, ""))}" placeholder="e.g. 34567890" />
             </div>
-            <button type="submit" class="btn btn-primary btn-full">Submit for Admin Review</button>
+            <button type="submit" class="btn btn-primary btn-full">${user.kycDocumentRef && !isRejected ? "Update Identity Reference" : "Save Identity Reference"}</button>
           </form>
         </div>
       `}
