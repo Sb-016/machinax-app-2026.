@@ -840,7 +840,7 @@ function attachGlobalEvents() {
         case "admin-approve-kyc":
         case "admin-verify-user":
           await repository.adminReviewKyc(target.dataset.id, "VERIFIED");
-          showToast("Member KYC approved and recorded in audit log.");
+          showToast("Member approved and verified.");
           break;
         case "admin-open-reject-kyc":
           ui.modal = { type: "reject-kyc", id: target.dataset.id };

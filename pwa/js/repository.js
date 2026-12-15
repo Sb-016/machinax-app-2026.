@@ -48,27 +48,30 @@ function mapMachineRow(row) {
 
 function mapUserRow(profile, wallet) {
   if (!profile) return null;
+  const w = wallet || profile;
+  const fallbackId = String(profile.id || "").slice(0, 8).toUpperCase();
+  const safeEmail = String(profile.email || "");
   return {
     id: profile.id,
-    memberId: profile.member_id,
-    fullName: profile.full_name,
+    memberId: profile.member_id || (fallbackId ? `MX-${fallbackId}` : "MX-MEMBER"),
+    fullName: profile.full_name || (safeEmail ? safeEmail.split("@")[0] : "") || "MACHINAX Member",
     phoneNumber: profile.phone_number || "",
-    email: profile.email,
+    email: safeEmail,
     role: String(profile.role || "member").trim().toLowerCase() || "member",
-    verificationStatus: profile.verification_status || "UNVERIFIED",
+    verificationStatus: String(profile.verification_status || "UNVERIFIED").trim().toUpperCase() || "UNVERIFIED",
     kycDocumentRef: profile.kyc_document_ref || "",
     kycRejectionReason: profile.kyc_rejection_reason || "",
     kycReviewedAt: profile.kyc_reviewed_at ? new Date(profile.kyc_reviewed_at).getTime() : null,
     kycReviewedByName: profile.kyc_reviewed_by_name || "",
     mpesaNumber: profile.mpesa_number || profile.phone_number || "",
-    availableBalanceKes: Number(wallet?.available_balance_kes ?? 0),
-    pendingBalanceKes: Number(wallet?.pending_balance_kes ?? 0),
-    verifiedDepositsKes: Number(wallet?.verified_deposits_kes ?? 0),
-    totalDistributionsKes: Number(wallet?.total_distributions_kes ?? 0),
-    totalWithdrawalsKes: Number(wallet?.total_withdrawals_kes ?? 0),
-    totalInvestedKes: Number(wallet?.total_invested_kes ?? 0),
-    referralBonusEarnedKes: Number(wallet?.referral_bonus_earned_kes ?? 0),
-    referralCode: profile.referral_code,
+    availableBalanceKes: Number(w?.available_balance_kes ?? 0),
+    pendingBalanceKes: Number(w?.pending_balance_kes ?? 0),
+    verifiedDepositsKes: Number(w?.verified_deposits_kes ?? 0),
+    totalDistributionsKes: Number(w?.total_distributions_kes ?? 0),
+    totalWithdrawalsKes: Number(w?.total_withdrawals_kes ?? 0),
+    totalInvestedKes: Number(w?.total_invested_kes ?? 0),
+    referralBonusEarnedKes: Number(w?.referral_bonus_earned_kes ?? 0),
+    referralCode: profile.referral_code || "",
     referredByCode: profile.referred_by_code || null,
     isSuspended: Boolean(profile.is_suspended),
     suspensionReason: profile.suspension_reason || "",
@@ -236,6 +239,7 @@ function mapAuditRow(row) {
 function createEmptyState(supabaseConfigured = false) {
   return {
     supabaseConfigured,
+    adminLoadError: "",
     platformConfig: initialPlatformConfig(),
     machines: initialMachines(),
     currentUser: null,
@@ -518,7 +522,12 @@ export class MachinaxSupabaseRepository {
     const isAdmin = ADMIN_ROLE_SET.has(currentUser.role);
 
     if (isAdmin) {
+      const rpcMembersPromise = typeof this.client.rpc === "function"
+        ? Promise.resolve(this.client.rpc("admin_list_members")).catch((err) => ({ data: null, error: err }))
+        : Promise.resolve({ data: null, error: null });
+
       const [
+        rpcMembersRes,
         allProfilesRes,
         allWalletsRes,
         umRes,
@@ -531,6 +540,7 @@ export class MachinaxSupabaseRepository {
         annRes,
         audRes
       ] = await Promise.all([
+        rpcMembersPromise,
         this.client.from("profiles").select("*").order("created_at", { ascending: false }),
         this.client.from("wallets").select("*"),
         this.client.from("user_machines").select("*").order("purchased_at", { ascending: false }).limit(1000),
@@ -545,7 +555,28 @@ export class MachinaxSupabaseRepository {
       ]);
 
       const walletMap = new Map((allWalletsRes.data || []).map((w) => [w.user_id, w]));
-      next.users = (allProfilesRes.data || []).map((p) => mapUserRow(p, walletMap.get(p.id)));
+      const directUsers = (allProfilesRes.data || []).map((p) => mapUserRow(p, walletMap.get(p.id))).filter(Boolean);
+      const rpcUsers = Array.isArray(rpcMembersRes?.data)
+        ? rpcMembersRes.data.map((row) => mapUserRow(row, walletMap.get(row.id) || row)).filter(Boolean)
+        : [];
+
+      const mergedById = new Map();
+      for (const u of directUsers) mergedById.set(u.id, u);
+      for (const u of rpcUsers) {
+        if (!mergedById.has(u.id)) {
+          mergedById.set(u.id, u);
+        }
+      }
+      if (!mergedById.has(currentUser.id)) {
+        mergedById.set(currentUser.id, currentUser);
+      }
+
+      next.users = [...mergedById.values()].sort((a, b) => b.createdAt - a.createdAt);
+      if (allProfilesRes?.error && rpcUsers.length === 0) {
+        next.adminLoadError = allProfilesRes.error.message || "Unable to load full member directory from Supabase.";
+      } else if (allWalletsRes?.error && rpcUsers.length === 0) {
+        next.adminLoadError = allWalletsRes.error.message || "Unable to load member wallet balances from Supabase.";
+      }
       const userMap = new Map(next.users.map((u) => [u.id, u]));
 
       next.userMachines = (umRes.data || []).map(mapContractRow);
@@ -1211,16 +1242,14 @@ export class MachinaxSupabaseRepository {
     const normDecision = String(decision || "").trim().toUpperCase();
     const cleanReason = String(reason || "").trim();
     if (normDecision !== "VERIFIED" && normDecision !== "REJECTED") {
-      throw new Error("Invalid KYC review decision.");
+      throw new Error("Invalid member approval decision.");
     }
     if (normDecision === "REJECTED" && cleanReason.length < 4) {
-      throw new Error("Provide a KYC rejection reason (at least 4 characters).");
+      throw new Error("Provide a rejection reason (at least 4 characters).");
     }
 
     const member = this.state.users.find((u) => u.id === targetUserId);
-    if (normDecision === "VERIFIED" && member && String(member.kycDocumentRef || "").trim().length < 4) {
-      throw new Error("Member has not submitted a genuine National ID / Passport document reference yet.");
-    }
+    const effectiveDocRef = String(member?.kycDocumentRef || "").trim() || (normDecision === "VERIFIED" ? "ADMIN-VERIFIED" : "");
 
     const res = await client.rpc("admin_review_kyc", {
       p_target_user_id: targetUserId,
@@ -1231,16 +1260,42 @@ export class MachinaxSupabaseRepository {
     if (res?.error) {
       const msg = String(res.error.message || "");
       const missingRpc = /admin_review_kyc|schema cache|could not find the function/i.test(msg);
-      if (missingRpc && normDecision === "VERIFIED") {
+      const legacyDocBlock = /kyc document reference|valid kyc/i.test(msg);
+      if (missingRpc || (legacyDocBlock && normDecision === "VERIFIED")) {
+        if (member) {
+          return this.adminUpdateMemberProfile({
+            targetUserId,
+            fullName: member.fullName,
+            phoneNumber: member.phoneNumber,
+            mpesaNumber: member.mpesaNumber,
+            verificationStatus: normDecision,
+            kycDocumentRef: effectiveDocRef,
+            isSuspended: member.isSuspended,
+            suspensionReason: member.suspensionReason,
+            rejectionReason: cleanReason
+          }).then(() => normDecision);
+        }
+        const fallbackPatch = normDecision === "VERIFIED"
+          ? {
+              verification_status: "VERIFIED",
+              kyc_document_ref: effectiveDocRef,
+              kyc_rejection_reason: "",
+              kyc_reviewed_at: new Date().toISOString()
+            }
+          : {
+              verification_status: "REJECTED",
+              kyc_rejection_reason: cleanReason,
+              kyc_reviewed_at: new Date().toISOString()
+            };
         const fallbackRes = await client
           .from("profiles")
-          .update({ verification_status: "VERIFIED" })
+          .update(fallbackPatch)
           .eq("id", targetUserId);
-        assertOk(fallbackRes, "Unable to verify user.");
+        assertOk(fallbackRes, "Unable to update member verification status.");
         await this.refresh();
-        return "VERIFIED";
+        return normDecision;
       }
-      throw new Error(msg || "Unable to review member KYC.");
+      throw new Error(msg || "Unable to review member verification.");
     }
 
     await this.refresh();
@@ -1256,6 +1311,7 @@ export class MachinaxSupabaseRepository {
     kycDocumentRef = "",
     isSuspended = false,
     suspensionReason = "",
+    rejectionReason = "",
     role = null
   }) {
     const client = await this.ensureClient();
@@ -1283,7 +1339,36 @@ export class MachinaxSupabaseRepository {
       p_suspension_reason: isSuspended ? String(suspensionReason || "Compliance hold").trim() : "",
       p_role: role ? String(role).trim().toLowerCase() : null
     });
-    assertOk(res, "Unable to update member profile.");
+
+    if (res?.error) {
+      const msg = String(res.error.message || "");
+      const missingRpc = /admin_update_member_profile|schema cache|could not find the function/i.test(msg);
+      if (missingRpc) {
+        const directPatch = {
+          full_name: cleanName,
+          phone_number: normPhone || null,
+          mpesa_number: normMpesa,
+          verification_status: normStatus,
+          kyc_document_ref: String(kycDocumentRef || "").trim(),
+          kyc_rejection_reason: normStatus === "REJECTED" ? String(rejectionReason || "").trim() : "",
+          kyc_reviewed_at: new Date().toISOString(),
+          is_suspended: Boolean(isSuspended),
+          suspension_reason: isSuspended ? String(suspensionReason || "Compliance hold").trim() : ""
+        };
+        if (role && this.getCurrentAdmin()?.role === "super_admin") {
+          directPatch.role = String(role).trim().toLowerCase();
+        }
+        const fallbackRes = await client
+          .from("profiles")
+          .update(directPatch)
+          .eq("id", targetUserId);
+        assertOk(fallbackRes, "Unable to update member profile.");
+        await this.refresh();
+        return targetUserId;
+      }
+      throw new Error(msg || "Unable to update member profile.");
+    }
+
     await this.refresh();
     return targetUserId;
   }

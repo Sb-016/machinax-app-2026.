@@ -36,6 +36,7 @@ update public.profiles set verification_status = 'UNVERIFIED' where verification
 alter table public.profiles drop constraint if exists profiles_verification_status_check;
 alter table public.profiles add constraint profiles_verification_status_check
   check (verification_status in ('UNVERIFIED', 'VERIFIED', 'REJECTED'));
+update public.profiles set role = lower(trim(role)) where role <> lower(trim(role));
 
 create index if not exists idx_profiles_role on public.profiles(role);
 create index if not exists idx_profiles_referral_code on public.profiles(referral_code);
@@ -299,7 +300,7 @@ stable
 security definer
 set search_path = public, extensions
 as $sql$
-  select role from public.profiles where id = auth.uid();
+  select lower(trim(role)) from public.profiles where id = auth.uid();
 $sql$;
 
 create or replace function public.is_admin()
@@ -1392,10 +1393,11 @@ declare
   v_member public.profiles%rowtype;
   v_decision text := upper(trim(coalesce(p_decision, '')));
   v_reason text := trim(coalesce(p_reason, ''));
+  v_effective_ref text;
   v_now timestamptz := now();
 begin
   if not public.is_admin() then
-    raise exception 'Authorized Admin role required to review KYC.';
+    raise exception 'Authorized Admin role required to approve or review members.';
   end if;
 
   select * into v_admin from public.profiles where id = v_uid;
@@ -1404,7 +1406,7 @@ begin
   end if;
 
   if v_decision not in ('VERIFIED', 'REJECTED') then
-    raise exception 'Invalid KYC decision. Use VERIFIED or REJECTED.';
+    raise exception 'Invalid verification decision. Use VERIFIED or REJECTED.';
   end if;
 
   select * into v_member from public.profiles where id = p_target_user_id for update;
@@ -1413,25 +1415,24 @@ begin
   end if;
 
   if v_decision = 'VERIFIED' then
-    if length(trim(coalesce(v_member.kyc_document_ref, ''))) < 4 then
-      raise exception 'Member has not submitted a valid KYC document reference yet.';
-    end if;
+    v_effective_ref := coalesce(nullif(trim(coalesce(v_member.kyc_document_ref, '')), ''), 'ADMIN-VERIFIED');
 
     perform set_config('app.bypass_profile_guard', 'on', true);
     update public.profiles
     set verification_status = 'VERIFIED',
+        kyc_document_ref = v_effective_ref,
         kyc_rejection_reason = '',
         kyc_reviewed_at = v_now,
         kyc_reviewed_by = v_uid,
-        kyc_reviewed_by_name = coalesce(v_admin.full_name, v_admin.email),
+        kyc_reviewed_by_name = coalesce(nullif(v_admin.full_name, ''), v_admin.email),
         updated_at = v_now
     where id = p_target_user_id;
 
     insert into public.notifications (user_id, title, message, category)
     values (
       p_target_user_id,
-      'KYC Verification Approved',
-      'Your identity document (' || v_member.kyc_document_ref || ') has been verified by compliance. Withdrawals are now enabled.',
+      'Membership Approved & Verified',
+      'Your MACHINAX account (' || v_member.member_id || ') has been approved by an administrator. Full member and withdrawal features are active.',
       'KYC'
     );
 
@@ -1444,17 +1445,17 @@ begin
       coalesce(v_admin.email, ''),
       'KYC_APPROVED',
       p_target_user_id::text,
-      'Approved KYC (' || v_member.kyc_document_ref || ') for ' || v_member.full_name || ' (' || v_member.member_id || ') by ' || coalesce(v_admin.full_name, v_admin.email),
+      'Approved member ' || v_member.full_name || ' (' || v_member.member_id || ') with ref ' || v_effective_ref || ' by ' || coalesce(nullif(v_admin.full_name, ''), v_admin.email),
       jsonb_build_object(
         'target_user_id', p_target_user_id,
         'member_id', v_member.member_id,
-        'kyc_document_ref', v_member.kyc_document_ref,
+        'kyc_document_ref', v_effective_ref,
         'decision', 'VERIFIED',
         'reviewed_by_id', v_uid,
         'reviewed_by_name', coalesce(v_admin.full_name, ''),
         'reviewed_at', v_now
       ),
-      encode(digest(p_target_user_id::text || '|KYC_APPROVED|' || v_member.kyc_document_ref || '|' || v_uid::text, 'sha256'), 'hex')
+      encode(digest(p_target_user_id::text || '|KYC_APPROVED|' || v_effective_ref || '|' || v_uid::text, 'sha256'), 'hex')
     );
 
     return 'VERIFIED';
@@ -1619,6 +1620,79 @@ begin
   );
 
   return p_target_user_id;
+end;
+$fn$;
+
+create or replace function public.admin_list_members()
+returns table (
+  id uuid,
+  member_id text,
+  full_name text,
+  phone_number text,
+  email text,
+  role text,
+  verification_status text,
+  kyc_document_ref text,
+  kyc_rejection_reason text,
+  kyc_reviewed_at timestamptz,
+  kyc_reviewed_by uuid,
+  kyc_reviewed_by_name text,
+  mpesa_number text,
+  referral_code text,
+  referred_by_code text,
+  is_suspended boolean,
+  suspension_reason text,
+  created_at timestamptz,
+  updated_at timestamptz,
+  available_balance_kes numeric,
+  pending_balance_kes numeric,
+  verified_deposits_kes numeric,
+  total_distributions_kes numeric,
+  total_withdrawals_kes numeric,
+  total_invested_kes numeric,
+  referral_bonus_earned_kes numeric
+)
+language plpgsql
+stable
+security definer
+set search_path = public, extensions
+as $fn$
+begin
+  if not public.is_admin() then
+    raise exception 'Authorized Admin role required to list member details.';
+  end if;
+
+  return query
+  select
+    p.id,
+    p.member_id,
+    p.full_name,
+    p.phone_number,
+    p.email,
+    p.role,
+    p.verification_status,
+    p.kyc_document_ref,
+    p.kyc_rejection_reason,
+    p.kyc_reviewed_at,
+    p.kyc_reviewed_by,
+    p.kyc_reviewed_by_name,
+    p.mpesa_number,
+    p.referral_code,
+    p.referred_by_code,
+    p.is_suspended,
+    p.suspension_reason,
+    p.created_at,
+    p.updated_at,
+    coalesce(w.available_balance_kes, 0::numeric),
+    coalesce(w.pending_balance_kes, 0::numeric),
+    coalesce(w.verified_deposits_kes, 0::numeric),
+    coalesce(w.total_distributions_kes, 0::numeric),
+    coalesce(w.total_withdrawals_kes, 0::numeric),
+    coalesce(w.total_invested_kes, 0::numeric),
+    coalesce(w.referral_bonus_earned_kes, 0::numeric)
+  from public.profiles p
+  left join public.wallets w on w.user_id = p.id
+  order by p.created_at desc;
 end;
 $fn$;
 
@@ -1835,6 +1909,9 @@ grant execute on function public.admin_review_kyc(uuid, text, text) to authentic
 
 revoke all on function public.admin_update_member_profile(uuid, text, text, text, text, text, boolean, text, text) from public, anon;
 grant execute on function public.admin_update_member_profile(uuid, text, text, text, text, text, boolean, text, text) to authenticated, service_role;
+
+revoke all on function public.admin_list_members() from public, anon;
+grant execute on function public.admin_list_members() to authenticated, service_role;
 
 do $fn$
 declare

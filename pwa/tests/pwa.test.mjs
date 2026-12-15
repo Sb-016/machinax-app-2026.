@@ -55,9 +55,9 @@ test("manifest.json is valid for standalone Android Chrome PWA install", () => {
   }
 });
 
-test("sw.js CORE_ASSETS entries all exist on disk, uses v11 network-first JS/config, and db.js is removed", () => {
+test("sw.js CORE_ASSETS entries all exist on disk, uses v12 network-first JS/config, and db.js is removed", () => {
   const swText = fs.readFileSync(path.join(pwaRoot, "sw.js"), "utf8");
-  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v11"'));
+  assert.ok(swText.includes('const CACHE_VERSION = "machinax-pwa-v12"'));
   assert.ok(swText.includes('url.pathname.endsWith(".js")'));
   const match = swText.match(/const CORE_ASSETS = \[([\s\S]*?)\];/);
   assert.ok(match, "CORE_ASSETS array must exist in sw.js");
@@ -164,7 +164,7 @@ test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL block
 
   const fnRegex = /create\s+or\s+replace\s+function\s+(public\.\w+)\s*\([\s\S]*?\)\s*returns[\s\S]*?language\s+(sql|plpgsql)[\s\S]*?as\s+(\$(?:sql|fn)\$)([\s\S]*?)\3\s*;/gi;
   const fns = [...sql.matchAll(fnRegex)];
-  assert.equal(fns.length, 21, "Expected all 21 database functions to match balanced $sql$/$fn$ delimiters");
+  assert.equal(fns.length, 22, "Expected all 22 database functions to match balanced $sql$/$fn$ delimiters");
   const fnNames = new Set(fns.map((f) => f[1]));
   for (const requiredFn of [
     "public.prevent_immutable_record_mutation",
@@ -174,10 +174,12 @@ test("supabase/schema.sql defines all tables, RLS policies, valid PL/pgSQL block
     "public.admin_mark_deposit_failed",
     "public.admin_update_user_balance",
     "public.admin_review_kyc",
-    "public.admin_update_member_profile"
+    "public.admin_update_member_profile",
+    "public.admin_list_members"
   ]) {
     assert.ok(fnNames.has(requiredFn), `Missing RPC ${requiredFn}`);
   }
+  assert.ok(sql.includes("lower(trim(role))"));
   assert.ok(sql.includes("mpesa_sms_message text not null default ''"));
   assert.ok(sql.includes("supabase_realtime"));
   assert.ok(sql.includes("check (verification_status in ('UNVERIFIED', 'VERIFIED', 'REJECTED'))"), "verification_status check must exclude PENDING_REVIEW");
@@ -352,6 +354,53 @@ test("incremental migration 20261209_admin_full_access_realtime.sql is transacti
     assert.equal(begins + cases, endsPlain, `${fnName} BEGIN/CASE/END mismatch`);
     assert.equal(ifsOnly, endIfs, `${fnName} IF/END IF mismatch`);
     assert.equal(loopsOnly, endLoops, `${fnName} LOOP/END LOOP mismatch`);
+  }
+  const allRaisesInMig = (migNoComments.match(/\braise\b/gi) || []).length;
+  assert.equal(totalRaiseCount, allRaisesInMig);
+});
+
+test("incremental migration 20261215_admin_member_access_approval.sql is transactional, non-destructive, and syntactically valid", () => {
+  const migPath = path.join(repoRoot, "supabase", "migrations", "20261215_admin_member_access_approval.sql");
+  assert.ok(fs.existsSync(migPath), "Missing 20261215 admin member access & approval migration");
+  const mig = fs.readFileSync(migPath, "utf8");
+  assert.ok(/^\s*begin;/m.test(mig));
+  assert.ok(/\bcommit;\s*$/m.test(mig));
+  assert.ok(!mig.includes("$$"));
+
+  const migNoComments = mig.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''");
+  assert.ok(!/\b(drop\s+table|drop\s+column|truncate|delete\s+from)\b/i.test(migNoComments));
+
+  const fnRegex = /create\s+or\s+replace\s+function\s+(public\.\w+)\s*\([\s\S]*?\)\s*returns[\s\S]*?language\s+(sql|plpgsql)[\s\S]*?as\s+(\$(?:sql|fn)\$)([\s\S]*?)\3\s*;/gi;
+  const fns = [...mig.matchAll(fnRegex)];
+  assert.equal(fns.length, 3, "Expected current_user_role, admin_review_kyc, and admin_list_members");
+  const fnNames = new Set(fns.map((f) => f[1]));
+  assert.ok(fnNames.has("public.current_user_role"));
+  assert.ok(fnNames.has("public.admin_review_kyc"));
+  assert.ok(fnNames.has("public.admin_list_members"));
+  assert.ok(mig.includes("grant execute on function public.admin_review_kyc(uuid, text, text) to authenticated, service_role;"));
+  assert.ok(mig.includes("grant execute on function public.admin_list_members() to authenticated, service_role;"));
+  assert.ok(mig.includes("notify pgrst, 'reload schema';"));
+
+  let totalRaiseCount = 0;
+  for (const [, fnName, lang, delim, body] of fns) {
+    assert.equal(delim, lang === "sql" ? "$sql$" : "$fn$", `${fnName} delimiter mismatch`);
+    const cleaned = body.replace(/--[^\n]*/g, "").replace(/'(?:''|[^'])*'/g, "''");
+    const raisesInFn = (cleaned.match(/\braise\s+exception\b/gi) || []).length;
+    totalRaiseCount += raisesInFn;
+    if (lang === "plpgsql") {
+      const begins = (cleaned.match(/\bbegin\b/gi) || []).length;
+      const cases = (cleaned.match(/\bcase\b/gi) || []).length;
+      const endIfs = (cleaned.match(/\bend\s+if\b/gi) || []).length;
+      const endLoops = (cleaned.match(/\bend\s+loop\b/gi) || []).length;
+      const endsPlain = (cleaned.match(/\bend\b/gi) || []).length - endIfs - endLoops;
+      const ifsOnly = (cleaned.match(/\bif\b/gi) || []).length - endIfs;
+      const loopsOnly = (cleaned.match(/\bloop\b/gi) || []).length - endLoops;
+      assert.equal(begins + cases, endsPlain, `${fnName} BEGIN/CASE/END mismatch`);
+      assert.equal(ifsOnly, endIfs, `${fnName} IF/END IF mismatch`);
+      assert.equal(loopsOnly, endLoops, `${fnName} LOOP/END LOOP mismatch`);
+    } else {
+      assert.equal(raisesInFn, 0);
+    }
   }
   const allRaisesInMig = (migNoComments.match(/\braise\b/gi) || []).length;
   assert.equal(totalRaiseCount, allRaisesInMig);
@@ -670,15 +719,21 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
         w.available_balance_kes = args.p_new_available_balance;
         return { data: w.available_balance_kes, error: null };
       }
+      if (name === "admin_list_members") {
+        const merged = tables.profiles.map((p) => {
+          const w = tables.wallets.find((row) => row.user_id === p.id) || {};
+          return { ...w, ...p };
+        });
+        return { data: merged, error: null };
+      }
       if (name === "admin_review_kyc") {
         const prof = tables.profiles.find((row) => row.id === args.p_target_user_id);
         if (!prof) return { data: null, error: { message: "Member profile not found." } };
         const dec = String(args.p_decision || "").toUpperCase();
         if (dec === "VERIFIED") {
-          if (String(prof.kyc_document_ref || "").trim().length < 4) {
-            return { data: null, error: { message: "Member has not submitted a valid KYC document reference yet." } };
-          }
+          const effRef = String(prof.kyc_document_ref || "").trim() || "ADMIN-VERIFIED";
           prof.verification_status = "VERIFIED";
+          prof.kyc_document_ref = effRef;
           prof.kyc_rejection_reason = "";
           prof.kyc_reviewed_at = new Date().toISOString();
           prof.kyc_reviewed_by_name = "Amina Hassan";
@@ -690,7 +745,7 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
             actor_email: "amina@example.co.ke",
             action: "KYC_APPROVED",
             target_entity: prof.id,
-            details: `Approved KYC (${prof.kyc_document_ref})`,
+            details: `Approved KYC (${effRef})`,
             checksum: "sha256_kyc_ok",
             created_at: new Date().toISOString()
           });
@@ -879,11 +934,15 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   assert.equal(manualBal, 1250);
   assert.equal(repository.getCurrentUser().availableBalanceKes, 1250);
 
-  // KYC Management: PENDING_REVIEW option removed; cannot approve without submitted document ref
-  await assert.rejects(
-    () => repository.adminReviewKyc(admin.id, "VERIFIED"),
-    /not submitted a genuine/i
-  );
+  // Member Approval & KYC Management: Admin can approve brand-new unverified members directly without waiting for KYC upload
+  const unverifiedMembersHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics: repository.getAdminMetrics(), adminTab: "members" });
+  assert.ok(unverifiedMembersHtml.includes("Approve Member"));
+  assert.ok(!unverifiedMembersHtml.includes('data-action="admin-approve-kyc" data-id="usr_1" disabled'));
+
+  await repository.adminReviewKyc(admin.id, "VERIFIED");
+  assert.equal(repository.getCurrentUser().verificationStatus, "VERIFIED");
+  assert.equal(repository.getCurrentUser().kycDocumentRef, "ADMIN-VERIFIED");
+
   await repository.submitVerification(admin.id, "34567890");
   assert.equal(repository.getCurrentUser().verificationStatus, "UNVERIFIED");
 
@@ -933,6 +992,7 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
 
   const overviewHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "overview" });
   assert.ok(overviewHtml.includes("Total Registered Members"));
+  assert.ok(overviewHtml.includes("New Members &amp; Pending Approvals"));
   assert.ok(overviewHtml.includes("Active Members"));
   assert.ok(overviewHtml.includes("Active Machine Packages"));
   assert.ok(!overviewHtml.includes("PENDING_REVIEW"));
@@ -940,7 +1000,7 @@ test("repository integrates with Supabase client interface, RLS isolation & disa
   const membersHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "members", userSearch: "+254711" });
   assert.ok(membersHtml.includes("Amina Hassan"));
   assert.ok(membersHtml.includes("MX-KE-26-0001"));
-  assert.ok(membersHtml.includes("Open Profile"));
+  assert.ok(membersHtml.includes("Open Profile &amp; Details"));
   assert.ok(!membersHtml.includes("PENDING_REVIEW"));
 
   const kycHtml = renderAdminDashboardScreen({ state: repository.state, admin, metrics, adminTab: "kyc" });
